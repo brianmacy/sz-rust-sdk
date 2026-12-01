@@ -19,7 +19,9 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn main() -> SzResult<()> {
     let env = get_environment()?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        sz_rust_sdk::helpers::ExampleEnvironment::open_session(&env, "error_inspection_example")?;
+    let engine = session.get_engine()?;
 
     println!("=== SzErrorInspect Demonstration ===\n");
 

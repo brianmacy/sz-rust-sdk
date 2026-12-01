@@ -28,11 +28,13 @@ fn main() -> SzResult<()> {
 /// Points the default output at `output`, runs the engine, then restores stderr (closing the file).
 fn run(path: &std::path::Path, output: SzLogOutput, name: &str) -> SzResult<Box<dyn SzLogging>> {
     let env = ExampleEnvironment::initialize(&format!("logging-default-output-{name}"))?;
+    let session =
+        ExampleEnvironment::open_session(&env, &format!("logging-default-output-{name}"))?;
     let logging = env.get_logging()?;
     logging.set_default_output(output)?;
     logging.set_default_log_level(SzLogLevel::Debug)?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     engine.add_record("TEST", "FILE_1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
     drop(engine);
     ExampleEnvironment::cleanup(env)?;

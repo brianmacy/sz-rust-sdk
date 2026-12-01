@@ -58,8 +58,8 @@ impl SzErrorCategory {
     ];
 }
 
-/// (errorCode, category), sorted by code. Generated from szerrors.json (467 entries).
-pub const CODES: [(i32, SzErrorCategory); 467] = [
+/// (errorCode, category), sorted by code. Generated from szerrors.json (499 entries).
+pub const CODES: [(i32, SzErrorCategory); 499] = [
     (2, SzErrorCategory::BadInput),
     (5, SzErrorCategory::Base),
     (7, SzErrorCategory::BadInput),
@@ -161,6 +161,7 @@ pub const CODES: [(i32, SzErrorCategory); 467] = [
     (1020, SzErrorCategory::DatabaseConnectionLost),
     (1021, SzErrorCategory::Database),
     (1022, SzErrorCategory::Database),
+    (1023, SzErrorCategory::BadInput),
     (2001, SzErrorCategory::Configuration),
     (2002, SzErrorCategory::Base),
     (2003, SzErrorCategory::Base),
@@ -374,6 +375,7 @@ pub const CODES: [(i32, SzErrorCategory); 467] = [
     (7246, SzErrorCategory::Configuration),
     (7247, SzErrorCategory::Configuration),
     (7248, SzErrorCategory::Configuration),
+    (7249, SzErrorCategory::Base),
     (7303, SzErrorCategory::BadInput),
     (7305, SzErrorCategory::BadInput),
     (7313, SzErrorCategory::BadInput),
@@ -384,6 +386,7 @@ pub const CODES: [(i32, SzErrorCategory); 467] = [
     (7511, SzErrorCategory::Base),
     (7512, SzErrorCategory::Base),
     (7513, SzErrorCategory::Base),
+    (7514, SzErrorCategory::Base),
     (8000, SzErrorCategory::BadInput),
     (8410, SzErrorCategory::Base),
     (8501, SzErrorCategory::Configuration),
@@ -527,6 +530,35 @@ pub const CODES: [(i32, SzErrorCategory); 467] = [
     (9805, SzErrorCategory::Base),
     (9806, SzErrorCategory::Base),
     (9807, SzErrorCategory::Base),
+    (9808, SzErrorCategory::Base),
+    (9809, SzErrorCategory::Base),
+    (9810, SzErrorCategory::Configuration),
+    (9811, SzErrorCategory::Configuration),
+    (9812, SzErrorCategory::Configuration),
+    (9813, SzErrorCategory::Configuration),
+    (9814, SzErrorCategory::Configuration),
+    (9815, SzErrorCategory::Configuration),
+    (9816, SzErrorCategory::Configuration),
+    (9817, SzErrorCategory::Configuration),
+    (9818, SzErrorCategory::Base),
+    (9819, SzErrorCategory::Base),
+    (9820, SzErrorCategory::Base),
+    (9821, SzErrorCategory::Base),
+    (9822, SzErrorCategory::Base),
+    (9823, SzErrorCategory::Base),
+    (9824, SzErrorCategory::Base),
+    (9825, SzErrorCategory::Base),
+    (9826, SzErrorCategory::Base),
+    (9827, SzErrorCategory::Base),
+    (9828, SzErrorCategory::Base),
+    (9829, SzErrorCategory::Base),
+    (9830, SzErrorCategory::Base),
+    (9831, SzErrorCategory::Base),
+    (9832, SzErrorCategory::Base),
+    (9833, SzErrorCategory::Base),
+    (9834, SzErrorCategory::Base),
+    (9835, SzErrorCategory::Base),
+    (9836, SzErrorCategory::Configuration),
 ];
 
 /// Classify a Senzing error code. Unknown codes fall back to the base category.

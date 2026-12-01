@@ -1,204 +1,122 @@
-//! Core implementation of SzEnvironment trait
+//! Core implementation of SzEnvironment trait: the v5 process tier.
+//!
+//! One environment per process. `get_instance` (or the builder) runs `SzEnvironment_init`
+//! eagerly, once, with the RUNTIME settings; repositories are opened as sessions
+//! ([`SzEnvironment::session_builder`]).
 
 use crate::{
     error::{SzComponent, SzError, SzResult},
-    ffi::helpers::{
-        check_config_mgr_return_code, check_diagnostic_return_code, check_product_return_code,
-        check_return_code, str_to_c_string,
-    },
-    ffi_call, ffi_call_diagnostic,
+    ffi::helpers::{check_rc, str_to_c_string},
     traits::*,
-    types::*,
 };
-use std::ffi::CString;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Locks a mutex, recovering the data if a panicking thread poisoned it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A native init failure, kept so every later caller gets the same error.
-struct InitFailure {
-    message: String,
-    code: Option<i64>,
-    component: Option<SzComponent>,
+/// The runtime settings' identity: the parsed JSON document, so key order and whitespace do not
+/// make two equal settings documents differ. A document that does not parse is compared as text
+/// (native init then reports it).
+#[derive(Debug, Clone, PartialEq)]
+enum RuntimeFingerprint {
+    Json(serde_json::Value),
+    Text(String),
 }
 
-impl InitFailure {
-    fn from_error(error: &SzError) -> Self {
-        Self {
-            message: error.message().to_string(),
-            code: error.error_code(),
-            component: error.component(),
-        }
-    }
-
-    /// Rebuilds the error with its native code, component and category intact.
-    fn to_error(&self, init_name: &str) -> SzError {
-        let message = format!("{init_name} failed: {}", self.message);
-        match (self.code, self.component) {
-            (Some(code), Some(component)) => SzError::from_native_code(message, code, component),
-            _ => SzError::unrecoverable(message),
-        }
+impl RuntimeFingerprint {
+    fn of(settings: &str) -> Self {
+        serde_json::from_str(settings)
+            .map(Self::Json)
+            .unwrap_or_else(|_| Self::Text(settings.to_string()))
     }
 }
 
-/// Runs one native subsystem's `*_init` exactly once.
+/// Core implementation of the SzEnvironment trait: the process tier of v5.
 ///
-/// The first caller runs the init; other threads block until it finishes. A
-/// failure is stored and returned to every caller, keeping its native code and
-/// error category.
-struct InitGuard {
-    /// Native function name, used in the replayed error message
-    name: &'static str,
-    once: Once,
-    failure: Mutex<Option<InitFailure>>,
-}
-
-impl InitGuard {
-    fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            once: Once::new(),
-            failure: Mutex::new(None),
-        }
-    }
-
-    fn run(&self, init: impl FnOnce() -> SzResult<()>) -> SzResult<()> {
-        self.once.call_once(|| {
-            if let Err(error) = init() {
-                *lock(&self.failure) = Some(InitFailure::from_error(&error));
-            }
-        });
-        match lock(&self.failure).as_ref() {
-            Some(failure) => Err(failure.to_error(self.name)),
-            None => Ok(()),
-        }
-    }
-
-    /// True once the init has run and succeeded.
-    fn is_initialized(&self) -> bool {
-        self.once.is_completed() && lock(&self.failure).is_none()
-    }
-}
-
-/// Core implementation of the SzEnvironment trait.
-///
-/// `SzEnvironmentCore` manages the lifecycle of the Senzing environment and serves
-/// as a factory for obtaining instances of other SDK components. It implements a
-/// singleton pattern required by the Senzing native library.
+/// `SzEnvironmentCore` initializes the runtime once per process (support and config paths,
+/// plugins, models, license, logging) and opens one [`SzSession`] per repository. It is a
+/// process singleton: [`get_instance`](Self::get_instance) returns the active instance, or
+/// initializes the native environment and stores the instance only on success.
 ///
 /// # Complete Lifecycle Example
 ///
-/// This example shows the full lifecycle: creation, usage, and cleanup.
-///
 /// ```no_run
-/// # use sz_rust_sdk::helpers::ExampleEnvironment;
+/// # use sz_rust_sdk::helpers::{ExampleEnvironment, test_repo_settings};
 /// use sz_rust_sdk::prelude::*;
-/// use std::sync::Arc;
 ///
 /// # let env = ExampleEnvironment::initialize("doctest_lifecycle")?;
-/// // Get SDK components
-/// let engine = env.get_engine()?;
 /// let product = env.get_product()?;
+/// println!("Senzing version: {}", product.get_version()?);
 ///
-/// // Use the SDK
-/// let version = product.get_version()?;
-/// println!("Senzing version: {}", version);
+/// let session = env
+///     .session_builder()
+///     .name("customers")
+///     .settings(&test_repo_settings("customers"))
+///     .open()?;
+/// // ... session.get_engine()?, session.get_config_manager()? ...
 ///
-/// engine.add_record("TEST", "LIFECYCLE_1",
-///     r#"{"NAME_FULL": "John Smith"}"#, None)?;
-///
-/// // Drop components first (they borrow the environment)
-/// drop(engine);
-/// drop(product);
-///
-/// // Destroy releases native resources
-/// env.destroy()?;
+/// env.destroy()?; // closes every open session, whoever still holds the Arc
 /// # Ok::<(), SzError>(())
 /// ```
 ///
-/// # Singleton Pattern
-///
-/// The Senzing native library requires a single global instance per process.
-/// `get_instance()` enforces this by storing one `Arc` reference in a static
-/// variable. This means:
-///
-/// - All `get_instance()` calls with the same parameters return the same instance
-/// - The returned `Arc` always has `strong_count() >= 2` (singleton + caller)
-/// - Calling `destroy()` removes the singleton reference and cleans up native
-///   resources only when you hold the last reference
-///
 /// # Thread Safety
 ///
-/// `SzEnvironmentCore` is thread-safe (`Send + Sync`). The `Arc<SzEnvironmentCore>`
-/// can be cloned and shared across threads. Each call to `get_engine()`, etc.,
-/// returns an independent component instance that can be used in its own thread.
+/// `SzEnvironmentCore` is `Send + Sync`; share the `Arc` across threads. Sessions are `Send +
+/// Sync` too, and an engine per thread is the usual pattern:
 ///
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// use sz_rust_sdk::prelude::*;
 ///
 /// # let env = ExampleEnvironment::initialize("doctest_thread_safety")?;
-/// // Distinct people per thread: concurrent adds that resolve to the SAME entity
-/// // can fail with SENZ1011 on the `internal://` in-memory database (native race;
-/// // file-backed databases are unaffected).
+/// let session = ExampleEnvironment::open_session(&env, "doctest_thread_safety")?;
 /// let names = ["Robert Smith", "Maria Garcia", "Wei Chen", "Aisha Khan"];
-/// let handles: Vec<_> = names.into_iter().enumerate().map(|(i, name)| {
-///     let env = env.clone();
-///     std::thread::spawn(move || {
-///         let engine = env.get_engine().unwrap();
-///         engine.add_record("TEST", &format!("THREAD_{i}"),
-///             &format!(r#"{{"NAME_FULL": "{name}"}}"#), None)
-///     })
-/// }).collect();
-///
-/// for h in handles { h.join().unwrap()?; }
-/// # drop(env);
+/// std::thread::scope(|scope| {
+///     for (i, name) in names.into_iter().enumerate() {
+///         let session = &session;
+///         scope.spawn(move || {
+///             let engine = session.get_engine()?;
+///             engine.add_record("TEST", &format!("THREAD_{i}"),
+///                 &format!(r#"{{"NAME_FULL": "{name}"}}"#), None)
+///         });
+///     }
+/// });
 /// # Ok::<(), SzError>(())
 /// ```
 pub struct SzEnvironmentCore {
-    is_destroyed: Arc<AtomicBool>,
-    engine_init: InitGuard,
-    config_mgr_init: InitGuard,
-    product_init: InitGuard,
-    diagnostic_init: InitGuard,
-    /// Configuration the engine and diagnostic initialize with: the builder's
-    /// `config_id`, then the last successful `reinitialize`. `None` means the
-    /// datastore's default configuration. Engine/diagnostic inits hold the read
-    /// lock across the native call; `reinitialize` holds the write lock, so an
-    /// init never starts with a configuration that is being replaced.
-    config_id: RwLock<Option<ConfigId>>,
+    is_destroyed: AtomicBool,
+    /// True when this instance ran `SzEnvironment_init` (the singleton); a plain
+    /// [`new`](Self::new) instance never touches the native environment.
+    owns_native: bool,
     module_name: String,
     ini_params: String,
+    fingerprint: RuntimeFingerprint,
     verbose_logging: bool,
 }
 
-/// Builder for the [`SzEnvironmentCore`] singleton.
+/// Builder for the [`SzEnvironmentCore`] singleton (the runtime tier).
 ///
-/// Mirrors `SzCoreEnvironment.newBuilder()` in the Java and C# SDKs. Use it to
-/// start the engine and diagnostic with an explicit registered configuration
-/// instead of the datastore's default one; otherwise
-/// [`SzEnvironmentCore::get_instance`] is equivalent.
+/// Mirrors `SzCoreEnvironment.newBuilder()` in the Java and C# SDKs. The settings are the
+/// RUNTIME groups (`PIPELINE`, `FEATURES`, `DATA`, `ANS`, `THRESHOLDS`, `LOGGING`,
+/// `DEBUG_LOGGING`); a session group here is an error naming it (SENZ9810). A config ID belongs
+/// to a session: see [`SzSessionBuilder::config_id`](crate::SzSessionBuilder::config_id).
 ///
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// use sz_rust_sdk::prelude::*;
 ///
 /// # let env = ExampleEnvironment::initialize("doctest_builder")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_builder")?;
 /// # let settings = env.get_ini_params().to_string();
-/// # let config_id = env.get_config_manager()?.get_default_config_id()?;
-/// # env.reinitialize(config_id)?; // the shared doctest singleton now pins config_id
-/// # drop(env);
 /// let env = SzEnvironmentCore::builder()
 ///     .module_name("my-app")
 ///     .settings(&settings)
-///     .config_id(config_id)
 ///     .build()?;
-/// assert_eq!(env.get_active_config_id()?, config_id);
+/// assert!(!env.is_destroyed());
 /// # Ok::<(), SzError>(())
 /// ```
 #[derive(Debug, Clone)]
@@ -206,7 +124,6 @@ pub struct SzEnvironmentCoreBuilder {
     module_name: String,
     settings: String,
     verbose_logging: bool,
-    config_id: Option<ConfigId>,
 }
 
 impl Default for SzEnvironmentCoreBuilder {
@@ -215,7 +132,6 @@ impl Default for SzEnvironmentCoreBuilder {
             module_name: "SzRustSDK".to_string(),
             settings: "{}".to_string(),
             verbose_logging: false,
-            config_id: None,
         }
     }
 }
@@ -227,7 +143,7 @@ impl SzEnvironmentCoreBuilder {
         self
     }
 
-    /// Sets the engine settings JSON (the `ini_params` of [`SzEnvironmentCore::get_instance`]).
+    /// Sets the runtime settings JSON (the `ini_params` of [`SzEnvironmentCore::get_instance`]).
     pub fn settings(mut self, settings: impl Into<String>) -> Self {
         self.settings = settings.into();
         self
@@ -239,34 +155,15 @@ impl SzEnvironmentCoreBuilder {
         self
     }
 
-    /// Starts the engine and diagnostic with this registered configuration
-    /// (`Sz_initWithConfigID` / `SzDiagnostic_initWithConfigID`) instead of the
-    /// datastore's default. Accepts a [`ConfigId`] or an `Option<ConfigId>`;
-    /// `None` (the default) uses the datastore's default configuration.
-    pub fn config_id(mut self, config_id: impl Into<Option<ConfigId>>) -> Self {
-        self.config_id = config_id.into();
-        self
-    }
-
-    /// Returns the singleton environment, creating it if none is active.
-    ///
-    /// Native subsystems still initialize lazily, on first use, so an invalid
-    /// configuration ID is reported by the first `get_engine()` /
-    /// `get_diagnostic()` call, not here.
+    /// Returns the singleton environment, initializing it if none is active.
     ///
     /// # Errors
     ///
-    /// Returns `SzError::Configuration` if an environment is already active
-    /// with different settings or verbose logging, or with a different
-    /// configuration ID than one set here. To switch the configuration of a
-    /// running environment, use [`SzEnvironment::reinitialize`].
+    /// `SzError::Configuration` if an environment is already active with other runtime settings
+    /// or verbose logging; the native init error (e.g. SENZ9814: other runtime settings than the
+    /// process first initialized with) when initializing fails.
     pub fn build(self) -> SzResult<Arc<SzEnvironmentCore>> {
-        SzEnvironmentCore::get_or_create(
-            &self.module_name,
-            &self.settings,
-            self.verbose_logging,
-            self.config_id,
-        )
+        SzEnvironmentCore::get_or_create(&self.module_name, &self.settings, self.verbose_logging)
     }
 }
 
@@ -276,76 +173,77 @@ impl SzEnvironmentCoreBuilder {
 static GLOBAL_ENVIRONMENT: OnceLock<ManuallyDrop<Mutex<Option<Arc<SzEnvironmentCore>>>>> =
     OnceLock::new();
 
+fn global() -> &'static Mutex<Option<Arc<SzEnvironmentCore>>> {
+    GLOBAL_ENVIRONMENT.get_or_init(|| ManuallyDrop::new(Mutex::new(None)))
+}
+
 impl SzEnvironmentCore {
-    /// Creates a new SzEnvironment instance
+    /// Creates a plain, non-singleton environment value WITHOUT initializing the native
+    /// environment.
+    ///
+    /// Only [`get_logging`](SzEnvironment::get_logging) is useful on it (logging needs no native
+    /// init); its [`destroy`](Self::destroy) never touches the native environment. Use
+    /// [`get_instance`](Self::get_instance) or [`builder`](Self::builder) for a working one.
     ///
     /// # Arguments
     ///
     /// * `module_name` - Name of the module for logging purposes
-    /// * `ini_params` - JSON string containing initialization parameters
+    /// * `ini_params` - JSON string containing the runtime settings
     /// * `verbose_logging` - Whether to enable verbose logging
     pub fn new(module_name: &str, ini_params: &str, verbose_logging: bool) -> SzResult<Self> {
-        Ok(Self::with_config_id(
+        Ok(Self::with_params(
             module_name,
             ini_params,
             verbose_logging,
-            None,
+            false,
         ))
     }
 
-    fn with_config_id(
+    fn with_params(
         module_name: &str,
         ini_params: &str,
         verbose_logging: bool,
-        config_id: Option<ConfigId>,
+        owns_native: bool,
     ) -> Self {
         Self {
-            is_destroyed: Arc::new(AtomicBool::new(false)),
-            engine_init: InitGuard::new("Sz_init"),
-            config_mgr_init: InitGuard::new("SzConfigMgr_init"),
-            product_init: InitGuard::new("SzProduct_init"),
-            diagnostic_init: InitGuard::new("SzDiagnostic_init"),
-            config_id: RwLock::new(config_id),
+            is_destroyed: AtomicBool::new(false),
+            owns_native,
             module_name: module_name.to_string(),
             ini_params: ini_params.to_string(),
+            fingerprint: RuntimeFingerprint::of(ini_params),
             verbose_logging,
         }
     }
 
-    /// Returns a builder for the singleton environment.
-    ///
-    /// The builder can set an explicit configuration ID, which
-    /// [`get_instance`](Self::get_instance) cannot. See [`SzEnvironmentCoreBuilder`].
+    /// Returns a builder for the singleton environment. See [`SzEnvironmentCoreBuilder`].
     pub fn builder() -> SzEnvironmentCoreBuilder {
         SzEnvironmentCoreBuilder::default()
     }
 
-    /// Creates a new SzEnvironment instance with default parameters
+    /// Creates a plain environment value with default parameters (see [`new`](Self::new)).
     pub fn new_default() -> SzResult<Self> {
         Self::new("SzRustSDK", "{}", false)
     }
 
-    /// Gets or creates the global singleton SzEnvironmentCore instance
+    /// Gets or creates the global singleton SzEnvironmentCore instance.
     ///
-    /// This method ensures that only one SzEnvironmentCore instance exists
-    /// per process, which is required by the Senzing SDK.
+    /// The first call initializes the native environment (`SzEnvironment_init`) with the runtime
+    /// settings, eagerly: an invalid setting fails here, and nothing is stored. Later calls with
+    /// the same runtime settings (compared as JSON documents, not text) return the same instance.
+    /// After [`destroy`](Self::destroy) the next call initializes again; the native runtime is
+    /// fixed for the life of the process, so it must present the same runtime settings
+    /// (SENZ9814 otherwise).
     ///
     /// # Arguments
     ///
     /// * `module_name` - Name of the module for logging purposes
-    /// * `ini_params` - JSON string containing initialization parameters
+    /// * `ini_params` - JSON string containing the runtime settings
     /// * `verbose_logging` - Whether to enable verbose logging
     ///
     /// # Arc Reference Count Behavior
     ///
-    /// **Important**: The returned `Arc<SzEnvironmentCore>` will always have
-    /// `strong_count() >= 2` due to the singleton pattern:
-    ///
-    /// - **Reference 1**: Stored in `GLOBAL_ENVIRONMENT` (the singleton storage)
-    /// - **Reference 2+**: Returned to the caller (and any clones they make)
-    ///
-    /// This is by design and is NOT a memory leak. The singleton reference ensures
-    /// that subsequent calls to `get_instance()` return the same instance.
+    /// The returned `Arc<SzEnvironmentCore>` has `strong_count() >= 2`: one reference is the
+    /// singleton storage, the rest are callers'. `destroy` does not depend on the count.
     ///
     /// ```
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
@@ -353,31 +251,9 @@ impl SzEnvironmentCore {
     /// use std::sync::Arc;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_instance_arc")?;
-    /// assert!(Arc::strong_count(&env) >= 2); // Expected: singleton + caller
-    ///
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_instance_arc")?;
     /// let env2 = SzEnvironmentCore::get_existing_instance()?;
     /// assert!(Arc::ptr_eq(&env, &env2)); // Same instance
-    /// assert!(Arc::strong_count(&env) >= 3); // singleton + 2 callers
-    /// # drop(env2);
-    /// # drop(env);
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Cleanup
-    ///
-    /// To properly release resources, use `destroy()` which removes the singleton
-    /// reference and calls native cleanup when you hold the last reference:
-    ///
-    /// ```no_run
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_get_instance_cleanup")?;
-    /// let env2 = SzEnvironmentCore::get_existing_instance()?;
-    /// // Drop all other references first
-    /// drop(env2);
-    /// // Then destroy - this removes singleton ref and cleans up native resources
-    /// env.destroy()?;
     /// # Ok::<(), SzError>(())
     /// ```
     pub fn get_instance(
@@ -385,247 +261,119 @@ impl SzEnvironmentCore {
         ini_params: &str,
         verbose_logging: bool,
     ) -> SzResult<Arc<Self>> {
-        Self::get_or_create(module_name, ini_params, verbose_logging, None)
+        Self::get_or_create(module_name, ini_params, verbose_logging)
     }
 
-    /// Returns the active singleton, or creates it. A `config_id` of `None`
-    /// accepts whatever configuration the active environment uses.
+    /// Returns the active singleton, or initializes the native environment and stores a new one
+    /// only on success.
     fn get_or_create(
         module_name: &str,
         ini_params: &str,
         verbose_logging: bool,
-        config_id: Option<ConfigId>,
     ) -> SzResult<Arc<Self>> {
-        let global_env = GLOBAL_ENVIRONMENT.get_or_init(|| ManuallyDrop::new(Mutex::new(None)));
-        let mut env_guard = lock(global_env);
+        let mut env_guard = lock(global());
 
         if let Some(existing_env) = env_guard.as_ref()
             && !existing_env.is_destroyed()
         {
-            // Validate critical parameters match existing instance (ini_params and verbose_logging)
-            // Module name can be different as it's only used for logging
-            if existing_env.ini_params != ini_params
+            // The module name only names the process in logs, so it may differ.
+            if existing_env.fingerprint != RuntimeFingerprint::of(ini_params)
                 || existing_env.verbose_logging != verbose_logging
             {
                 return Err(SzError::configuration(
-                    "Cannot change critical initialization parameters (ini_params, verbose_logging) after SzEnvironmentCore instance is created",
+                    "Cannot change the runtime settings or verbose logging of the active \
+                     SzEnvironmentCore: the native runtime keeps the settings it was first \
+                     initialized with for the life of the process (SENZ9814 after a destroy)",
                 ));
-            }
-            if let Some(requested) = config_id
-                && existing_env.get_config_id() != Some(requested)
-            {
-                return Err(SzError::configuration(format!(
-                    "Cannot start with configuration ID {requested}: the active SzEnvironmentCore \
-                     uses {:?} (None = datastore default). Use reinitialize() to switch configurations.",
-                    existing_env.get_config_id()
-                )));
             }
             return Ok(existing_env.clone());
         }
 
-        // No active instance (none yet, or the stored one was destroyed)
-        let new_env = Arc::new(Self::with_config_id(
-            module_name,
-            ini_params,
-            verbose_logging,
-            config_id,
-        ));
-        *env_guard = Some(new_env.clone());
-        Ok(new_env)
+        let env = Self::with_params(module_name, ini_params, verbose_logging, true);
+        let module = str_to_c_string(module_name)?;
+        let settings = str_to_c_string(ini_params)?;
+        // SAFETY: NUL-terminated strings alive for the call.
+        let return_code = unsafe {
+            crate::ffi::SzEnvironment_init(
+                module.as_ptr(),
+                settings.as_ptr(),
+                i64::from(verbose_logging),
+            )
+        };
+        check_rc(return_code, SzComponent::Environment)?;
+        let env = Arc::new(env);
+        *env_guard = Some(env.clone());
+        Ok(env)
     }
 
-    /// Gets the existing global singleton SzEnvironmentCore instance
+    /// Gets the existing global singleton SzEnvironmentCore instance.
     ///
-    /// This method returns the existing singleton instance without creating a new one.
-    /// It will return an error if no instance has been created yet.
+    /// # Errors
     ///
-    /// # Returns
-    ///
-    /// Returns the existing singleton instance or an error if none exists.
+    /// `SzError::Unrecoverable` when none was created yet, or it was destroyed.
     pub fn get_existing_instance() -> SzResult<Arc<Self>> {
-        let global_env = GLOBAL_ENVIRONMENT.get_or_init(|| ManuallyDrop::new(Mutex::new(None)));
-        let env_guard = global_env.lock().unwrap();
-
-        match env_guard.as_ref() {
-            Some(existing_env) => {
-                if existing_env.is_destroyed() {
-                    Err(SzError::unrecoverable(
-                        "SzEnvironmentCore instance has been destroyed",
-                    ))
-                } else {
-                    Ok(existing_env.clone())
-                }
-            }
+        match lock(global()).as_ref() {
+            Some(existing_env) if existing_env.is_destroyed() => Err(SzError::unrecoverable(
+                "SzEnvironmentCore instance has been destroyed",
+            )),
+            Some(existing_env) => Ok(existing_env.clone()),
             None => Err(SzError::unrecoverable(
                 "No SzEnvironmentCore instance has been created yet. Call get_instance() first.",
             )),
         }
     }
 
-    /// Gets the global singleton instance if it exists
-    ///
-    /// Returns None if no instance has been created yet.
+    /// Gets the global singleton instance if it exists (it may be destroyed).
     pub fn try_get_instance() -> Option<Arc<Self>> {
-        GLOBAL_ENVIRONMENT
-            .get()?
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|env| env.clone())
+        GLOBAL_ENVIRONMENT.get()?.lock().ok()?.as_ref().cloned()
     }
 
-    /// Destroys the environment, consuming the Arc and releasing all native resources.
+    /// Destroys the environment: closes every open session, ends every config handle, then ends
+    /// the runtime tier (`SzEnvironment_destroy`).
     ///
-    /// This method uses Rust's ownership semantics to ensure safe cleanup:
-    /// - Only succeeds if the caller holds the sole reference to the environment
-    /// - If other references exist (e.g., other threads still using the environment),
-    ///   returns an error and the environment remains valid
-    ///
-    /// # Ownership Requirements
-    ///
-    /// The Senzing native library is a global resource. Destroying the environment
-    /// while other code still holds references would cause undefined behavior.
-    /// This method enforces that you can only destroy when you're the sole owner.
-    ///
-    /// # Example
+    /// It runs whatever the `Arc` strong count: other holders keep a destroyed environment, and
+    /// every session, engine, config manager and diagnostic obtained before then fails with
+    /// [`SzError::SessionClosed`]. Nothing derived keeps the environment alive. A second destroy
+    /// does nothing and returns `Ok`.
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_destroy_basic")?;
-    /// // ... use env ...
-    ///
-    /// // When done, destroy (only works if this is the only reference)
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_destroy_basic")?;
+    /// let clone = env.clone();
     /// env.destroy()?;
+    /// assert!(clone.is_destroyed());
     /// # Ok::<(), SzError>(())
     /// ```
-    ///
-    /// # Calling `destroy()` from a `Drop` Implementation
-    ///
-    /// Because `destroy()` takes `Arc<Self>` by value, calling it from a `Drop`
-    /// impl requires moving the Arc out of your struct. **Use `Option<Arc<...>>`
-    /// with `.take()`** — this is exactly what [`SenzingGuard`](super::SenzingGuard) does internally.
-    ///
-    /// ```no_run
-    /// use sz_rust_sdk::prelude::*;
-    /// use std::sync::Arc;
-    ///
-    /// // CORRECT: Use Option<Arc<...>> + take()
-    /// struct MyWrapper {
-    ///     env: Option<Arc<SzEnvironmentCore>>,
-    /// }
-    ///
-    /// impl Drop for MyWrapper {
-    ///     fn drop(&mut self) {
-    ///         if let Some(env) = self.env.take() {
-    ///             let _ = env.destroy();
-    ///         }
-    ///     }
-    /// }
-    ///
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// # let env = ExampleEnvironment::initialize("doctest_destroy_drop_correct")?;
-    /// let wrapper = MyWrapper { env: Some(env) };
-    /// drop(wrapper); // Cleanup happens via Drop
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// ```no_run
-    /// use sz_rust_sdk::prelude::*;
-    /// use std::sync::Arc;
-    ///
-    /// // WRONG: ptr::read causes double-free / heap corruption
-    /// struct MyWrapper {
-    ///     env: Arc<SzEnvironmentCore>,  // Not wrapped in Option!
-    /// }
-    ///
-    /// impl Drop for MyWrapper {
-    ///     fn drop(&mut self) {
-    ///         // BUG: ptr::read creates a second Arc without incrementing the
-    ///         // reference count. After destroy() frees the inner data, the
-    ///         // compiler also drops self.env -> double-free -> heap corruption.
-    ///         let env = unsafe { std::ptr::read(&self.env) };
-    ///         let _ = env.destroy();
-    ///         // <- compiler drops self.env here (use-after-free!)
-    ///     }
-    /// }
-    /// ```
-    ///
-    /// **Note:** Using `ManuallyDrop` instead of `ptr::read` avoids the
-    /// double-free but is unnecessarily complex. Prefer `Option::take()` or
-    /// use [`SenzingGuard`](super::SenzingGuard) directly — it handles all of this correctly.
     ///
     /// # Errors
     ///
-    /// Returns `SzError::Unrecoverable` if:
-    /// - Other references to the environment still exist
-    /// - The environment was already destroyed
-    pub fn destroy(self: Arc<Self>) -> SzResult<()> {
-        // First, remove from global singleton storage
-        // This drops the global reference, leaving only the caller's reference
-        if let Some(global_env) = GLOBAL_ENVIRONMENT.get() {
-            let mut env_guard = match global_env.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            // Only take if it's the same instance
-            if let Some(stored) = env_guard.as_ref()
-                && Arc::ptr_eq(stored, &self)
-            {
-                env_guard.take();
-            }
+    /// The native result: SENZ9832 when a call was still in flight at the deadline (destroy
+    /// again); [`SzError::CloseInCall`] from inside a call or log callback on this thread. The
+    /// environment is not marked destroyed then.
+    pub fn destroy(&self) -> SzResult<()> {
+        if self.is_destroyed() {
+            return Ok(());
         }
-
-        // Now try to get exclusive ownership
-        match Arc::try_unwrap(self) {
-            Ok(env) => {
-                // We have sole ownership - safe to destroy
-                if env.is_destroyed.load(Ordering::Relaxed) {
-                    return Ok(()); // Already destroyed, nothing to do
-                }
-
-                // Mark as destroyed
-                env.is_destroyed.store(true, Ordering::Relaxed);
-
-                // Cleanup all Senzing modules
-                // Note: SzConfig_destroy() is not needed here - it manages config handles,
-                // not the config system itself. Config handles have their own lifecycle.
-                unsafe {
-                    let _ = crate::ffi::SzDiagnostic_destroy();
-                    let _ = crate::ffi::SzProduct_destroy();
-                    let _ = crate::ffi::SzConfigMgr_destroy(); // CRITICAL: Clears cached config state
-                    let _ = crate::ffi::Sz_destroy();
-
-                    // Clear exception states
-                    crate::ffi::Sz_clearLastException();
-                    crate::ffi::SzDiagnostic_clearLastException();
-                    crate::ffi::SzProduct_clearLastException();
-                    crate::ffi::SzConfigMgr_clearLastException();
-                }
-
-                // Give the native library time to fully clean up internal state
-                std::thread::sleep(std::time::Duration::from_millis(100));
-
-                Ok(())
-            }
-            Err(arc) => {
-                // Other references exist - put it back in global storage and return error
-                // We must restore it since we removed it earlier
-                if let Some(global_env) = GLOBAL_ENVIRONMENT.get()
-                    && let Ok(mut env_guard) = global_env.lock()
-                {
-                    *env_guard = Some(arc);
-                }
-                Err(SzError::unrecoverable(
-                    "Cannot destroy environment: other references still exist. \
-                     Ensure all Arc<SzEnvironmentCore> clones are dropped before calling destroy().",
-                ))
-            }
+        if self.owns_native {
+            // SAFETY: plain call; force-closes every open session.
+            let return_code = unsafe { crate::ffi::SzEnvironment_destroy() };
+            check_rc(return_code, SzComponent::Environment)?;
         }
+        self.is_destroyed.store(true, Ordering::Release);
+        let mut env_guard = lock(global());
+        if env_guard
+            .as_ref()
+            .is_some_and(|stored| std::ptr::eq(Arc::as_ptr(stored), self))
+        {
+            env_guard.take();
+        }
+        Ok(())
     }
 
-    /// Get the initialization parameters used by this environment
+    /// Get the runtime settings used by this environment
     pub fn get_ini_params(&self) -> &str {
         &self.ini_params
     }
@@ -635,268 +383,62 @@ impl SzEnvironmentCore {
         self.verbose_logging
     }
 
-    /// Returns the configuration ID the engine and diagnostic initialize with.
-    ///
-    /// This is the ID given to [`SzEnvironmentCoreBuilder::config_id`], replaced
-    /// by each successful [`reinitialize`](SzEnvironment::reinitialize). `None`
-    /// means the datastore's default configuration. Mirrors `configID` in the
-    /// Swift SDK and the Java/C# environment's config ID.
-    pub fn get_config_id(&self) -> Option<ConfigId> {
-        *self
-            .config_id
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Get the module name used by this environment
+    pub fn get_module_name(&self) -> &str {
+        &self.module_name
     }
 
-    /// Converts the module name and settings for a native `*_init` call.
-    ///
-    /// Done outside the init guards, so an invalid string (interior NUL) is
-    /// reported to every caller as the same `StringConversion` error.
-    fn native_init_params(&self) -> SzResult<(CString, CString, i64)> {
-        Ok((
-            str_to_c_string(&self.module_name)?,
-            str_to_c_string(&self.ini_params)?,
-            i64::from(self.verbose_logging),
-        ))
-    }
-
-    /// Ensures the engine is initialized: `Sz_initWithConfigID` when a
-    /// configuration ID is set, otherwise `Sz_init`. Runs once; other threads
-    /// block until it finishes.
-    fn ensure_initialized(&self) -> SzResult<()> {
-        let (module, ini, verbose) = self.native_init_params()?;
-        self.engine_init.run(|| {
-            let config_id = self
-                .config_id
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let return_code = unsafe {
-                match *config_id {
-                    Some(id) => {
-                        crate::ffi::Sz_initWithConfigID(module.as_ptr(), ini.as_ptr(), id, verbose)
-                    }
-                    None => crate::ffi::Sz_init(module.as_ptr(), ini.as_ptr(), verbose),
-                }
-            };
-            check_return_code(return_code)
-        })
-    }
-
-    /// Ensures the diagnostic is initialized: `SzDiagnostic_initWithConfigID`
-    /// when a configuration ID is set, otherwise `SzDiagnostic_init`. Runs once;
-    /// other threads block until it finishes.
-    fn ensure_diagnostic_initialized(&self) -> SzResult<()> {
-        let (module, ini, verbose) = self.native_init_params()?;
-        self.diagnostic_init.run(|| {
-            let config_id = self
-                .config_id
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let return_code = unsafe {
-                match *config_id {
-                    Some(id) => crate::ffi::SzDiagnostic_initWithConfigID(
-                        module.as_ptr(),
-                        ini.as_ptr(),
-                        id,
-                        verbose,
-                    ),
-                    None => crate::ffi::SzDiagnostic_init(module.as_ptr(), ini.as_ptr(), verbose),
-                }
-            };
-            check_diagnostic_return_code(return_code)
-        })
-    }
-
-    /// Ensures `SzConfigMgr_init` has run. It does not need the engine, so a
-    /// configuration can be registered before the engine starts.
-    fn ensure_config_mgr_initialized(&self) -> SzResult<()> {
-        let (module, ini, verbose) = self.native_init_params()?;
-        self.config_mgr_init.run(|| {
-            let return_code =
-                unsafe { crate::ffi::SzConfigMgr_init(module.as_ptr(), ini.as_ptr(), verbose) };
-            check_config_mgr_return_code(return_code)
-        })
-    }
-
-    /// Ensures `SzProduct_init` has run.
-    fn ensure_product_initialized(&self) -> SzResult<()> {
-        let (module, ini, verbose) = self.native_init_params()?;
-        self.product_init.run(|| {
-            let return_code =
-                unsafe { crate::ffi::SzProduct_init(module.as_ptr(), ini.as_ptr(), verbose) };
-            check_product_return_code(return_code)
-        })
+    fn ensure_not_destroyed(&self) -> SzResult<()> {
+        if self.is_destroyed() {
+            return Err(SzError::environment_destroyed(
+                "Environment has been destroyed",
+            ));
+        }
+        Ok(())
     }
 }
 
 impl SzEnvironment for SzEnvironmentCore {
     fn is_destroyed(&self) -> bool {
-        self.is_destroyed.load(Ordering::Relaxed)
+        self.is_destroyed.load(Ordering::Acquire)
     }
 
     fn get_logging(&self) -> SzResult<Box<dyn crate::traits::SzLogging>> {
-        // No destroyed check: logging is process-global native state that needs no engine
-        // initialization, and the 4.5.0 usage rule changes it after destroy.
+        // No destroyed check: logging is process-global native state that needs no native init.
         Ok(Box::new(crate::core::logging::SzLoggingCore))
     }
 
-    fn reinitialize(&self, config_id: ConfigId) -> SzResult<()> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // Start the engine first if needed (as Java/C# do), so the new ID is
-        // always validated by Sz_reinit.
-        self.ensure_initialized()?;
-
-        // Hold the write lock so no engine/diagnostic init runs with the old ID
-        // while it is being replaced.
-        let mut active = self
-            .config_id
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        ffi_call!(crate::ffi::Sz_reinit(config_id));
-        if self.diagnostic_init.is_initialized() {
-            ffi_call_diagnostic!(crate::ffi::SzDiagnostic_reinit(config_id));
-        }
-        // Recorded only on success; a diagnostic started later inits with it.
-        *active = Some(config_id);
-        Ok(())
-    }
-
-    fn get_active_config_id(&self) -> SzResult<ConfigId> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // Ensure Sz_init has been called before getting active config ID
-        self.ensure_initialized()?;
-
-        let mut config_id: i64 = 0;
-        let return_code = unsafe { crate::ffi::Sz_getActiveConfigID(&mut config_id) };
-        crate::ffi::helpers::check_return_code(return_code)?;
-        Ok(config_id)
-    }
-
     fn get_product(&self) -> SzResult<Box<dyn SzProduct>> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // Ensure SzProduct_init has been called (thread-safe, all threads wait for completion)
-        self.ensure_product_initialized()?;
-
-        // Create product instance (init already done, so this is safe)
-        let product_core = super::product::SzProductCore::new()?;
-        Ok(Box::new(product_core))
+        self.ensure_not_destroyed()?;
+        Ok(Box::new(super::product::SzProductCore))
     }
 
-    fn get_engine(&self) -> SzResult<Box<dyn SzEngine>> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // Ensure Sz_init has been called before creating engine
-        self.ensure_initialized()?;
-
-        let engine_core = super::engine::SzEngineCore::new()?;
-        Ok(Box::new(engine_core))
+    fn session_builder(&self) -> super::SzSessionBuilder<'_> {
+        super::SzSessionBuilder::new(self)
     }
 
-    fn get_config_manager(&self) -> SzResult<Box<dyn SzConfigManager>> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // Ensure SzConfigMgr_init has been called (thread-safe, all threads wait for completion)
-        // Note: SzConfigMgr does NOT require Sz_init - it initializes independently
-        // This allows config setup before engine initialization
-        self.ensure_config_mgr_initialized()?;
-
-        // Create config manager instance (init already done, so this is safe)
-        let config_mgr_core = super::config_manager::SzConfigManagerCore::new()?;
-        Ok(Box::new(config_mgr_core))
+    fn create_config(&self) -> SzResult<Box<dyn SzConfig>> {
+        self.ensure_not_destroyed()?;
+        Ok(Box::new(super::config::SzConfigCore::create()?))
     }
 
-    fn get_diagnostic(&self) -> SzResult<Box<dyn SzDiagnostic>> {
-        if self.is_destroyed() {
-            return Err(SzError::unrecoverable("Environment has been destroyed"));
-        }
-
-        // SzDiagnostic_init / SzDiagnostic_initWithConfigID, once. Like Java/C#,
-        // the diagnostic initializes on its own; it does not start the engine.
-        self.ensure_diagnostic_initialized()?;
-
-        Ok(Box::new(super::diagnostic::SzDiagnosticCore::new()?))
-    }
-
-    fn export_datastore_snapshot(&self, path: &std::path::Path) -> SzResult<()> {
-        super::snapshot::export_snapshot(self, path)
-    }
-
-    fn import_datastore_snapshot(&self, path: &std::path::Path) -> SzResult<()> {
-        super::snapshot::import_snapshot(self, path)
+    fn create_config_from_definition(
+        &self,
+        config_definition: &str,
+    ) -> SzResult<Box<dyn SzConfig>> {
+        self.ensure_not_destroyed()?;
+        Ok(Box::new(super::config::SzConfigCore::load(
+            config_definition,
+        )?))
     }
 }
 
-/// # Drop Behavior - Intentionally Does NOT Clean Up Native Resources
-///
-/// The `Drop` implementation for `SzEnvironmentCore` is **intentionally a no-op**
-/// that only marks the environment as destroyed without releasing native Senzing
-/// resources. This design is deliberate for several important reasons:
-///
-/// ## Why Drop Doesn't Clean Up
-///
-/// 1. **Singleton Pattern Complexity**: Due to the global singleton pattern,
-///    multiple `Arc` references exist (one in `GLOBAL_ENVIRONMENT`, one or more
-///    held by callers). The `Drop` trait cannot detect if this is the "last"
-///    reference being dropped.
-///
-/// 2. **Native Library Safety**: The Senzing native library has specific
-///    destruction ordering requirements. Calling `Sz_destroy()` while other
-///    threads might still be using the library can cause undefined behavior.
-///
-/// 3. **Controlled Shutdown**: Users need explicit control over when native
-///    resources are released, especially in applications that may reinitialize
-///    with different configurations.
-///
-/// ## Proper Cleanup Pattern
-///
-/// **Recommended:** Use [`SenzingGuard`](super::SenzingGuard) for automatic RAII cleanup:
-///
-/// ```no_run
-/// # use sz_rust_sdk::helpers::ExampleEnvironment;
-/// use sz_rust_sdk::prelude::*;
-///
-/// // Explicit destroy (ownership-based)
-/// # let env = ExampleEnvironment::initialize("doctest_drop_cleanup")?;
-/// let engine = env.get_engine()?;
-/// // ... use engine ...
-/// drop(engine);
-/// env.destroy()?;  // Explicitly release native resources
-/// # Ok::<(), SzError>(())
-/// ```
-///
-/// If you need to call `destroy()` from your own `Drop` implementation,
-/// see the safety notes on [`destroy()`](Self::destroy) — you **must** store
-/// the Arc in an `Option` and use `.take()` to avoid double-free bugs.
-///
-/// ## What This Implementation Does
-///
-/// - Marks the environment as "destroyed" to prevent further API calls
-/// - Does **NOT** call `Sz_destroy()` or other native cleanup functions
-/// - Allows garbage collection of Rust-side resources
+/// Dropping the last reference does not destroy the native environment: the singleton storage
+/// holds one, and destroy is explicit ([`SzEnvironmentCore::destroy`]) or RAII through
+/// [`SenzingGuard`](super::SenzingGuard).
 impl Drop for SzEnvironmentCore {
     fn drop(&mut self) {
-        // Mark as destroyed to prevent further use through any remaining references.
-        // We intentionally do NOT call Sz_destroy() here because:
-        // 1. We can't detect if this is the last Arc reference (singleton has one too)
-        // 2. Calling native cleanup during Drop can race with other threads
-        // 3. Users should use destroy() for explicit cleanup or SenzingGuard for RAII
-        if !self.is_destroyed() {
-            self.is_destroyed
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.is_destroyed.store(true, Ordering::Release);
     }
 }
 
@@ -908,65 +450,15 @@ mod logging_tests {
     fn test_get_logging_needs_no_native_init() {
         let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
         assert!(env.get_logging().is_ok());
-        assert!(
-            !env.engine_init.once.is_completed(),
-            "get_logging must not init"
-        );
+        assert!(!env.owns_native, "get_logging must not init");
     }
 
     #[test]
     fn test_get_logging_on_destroyed_environment() {
         let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
         env.is_destroyed.store(true, Ordering::Relaxed);
-        // Unlike the component getters: the 4.5.0 usage rule changes logging after destroy.
+        // Unlike the component getters: logging works after destroy.
         assert!(env.get_product().is_err(), "component getters refuse");
         assert!(env.get_logging().is_ok(), "get_logging works after destroy");
-    }
-}
-
-#[cfg(test)]
-mod init_guard_tests {
-    use super::*;
-
-    #[test]
-    fn test_init_guard_replays_native_code_and_category() {
-        let guard = InitGuard::new("Sz_init");
-        let native = || {
-            Err(SzError::from_native_code(
-                "no config",
-                7221,
-                SzComponent::Engine,
-            ))
-        };
-        for attempt in 0..2 {
-            let error = guard.run(native).expect_err("failure must be replayed");
-            assert!(
-                matches!(error, SzError::Configuration(_)),
-                "attempt {attempt}: {error}"
-            );
-            assert_eq!(error.error_code(), Some(7221));
-            assert_eq!(error.component(), Some(SzComponent::Engine));
-            assert_eq!(error.message(), "Sz_init failed: no config");
-        }
-        assert!(!guard.is_initialized());
-    }
-
-    #[test]
-    fn test_init_guard_replays_codeless_error_as_unrecoverable() {
-        let guard = InitGuard::new("SzProduct_init");
-        let error = guard
-            .run(|| Err(SzError::unknown("no native code")))
-            .expect_err("failure must be returned");
-        assert!(matches!(error, SzError::Unrecoverable(_)), "{error}");
-        assert_eq!(error.message(), "SzProduct_init failed: no native code");
-    }
-
-    #[test]
-    fn test_init_guard_runs_init_once() {
-        let guard = InitGuard::new("SzDiagnostic_init");
-        assert!(!guard.is_initialized());
-        assert!(guard.run(|| Ok(())).is_ok());
-        assert!(guard.run(|| panic!("init must not run twice")).is_ok());
-        assert!(guard.is_initialized());
     }
 }

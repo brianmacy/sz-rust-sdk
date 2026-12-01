@@ -16,12 +16,13 @@ fn test_environment_initialization() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-init-test")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-init-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for initialization testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -36,12 +37,14 @@ fn test_environment_interface_retrieval() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-interfaces-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-interfaces-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for interface retrieval testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -56,12 +59,13 @@ fn test_environment_state_checking() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-state-test")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-state-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for state checking testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -76,12 +80,14 @@ fn test_environment_configuration_access() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-config-access-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-config-access-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for configuration access testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -96,12 +102,14 @@ fn test_environment_state_consistency() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-state-consistency-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-state-consistency-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for state consistency testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -116,12 +124,14 @@ fn test_multiple_interface_retrievals() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-multiple-interfaces-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-multiple-interfaces-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for multiple interface retrieval testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -136,12 +146,14 @@ fn test_environment_interface_stability() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-interface-stability-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-interface-stability-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for interface stability testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -156,12 +168,14 @@ fn test_environment_config_id_validation() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-config-validation-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-config-validation-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for configuration ID validation testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -176,12 +190,14 @@ fn test_environment_interface_consistency() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-consistency-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-consistency-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for interface consistency testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -196,12 +212,13 @@ fn test_environment_lifecycle() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-lifecycle-test")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-lifecycle-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for lifecycle testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
@@ -216,86 +233,72 @@ fn test_environment_error_recovery() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-environment-error-recovery-test")?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-environment-error-recovery-test")?;
     // Test that environment is available for testing
     eprintln!("Environment available for error recovery testing");
 
     // Can test read-only operations like:
     let _is_destroyed = env.is_destroyed();
-    let _active_config_result = env.get_active_config_id();
+    let _active_config_result = session.get_active_config_id();
 
     ExampleEnvironment::cleanup(env)?;
     Ok(())
 }
 
-/// Test concurrent engine initialization (race condition fix)
-/// Tests that multiple threads can call get_engine() concurrently without
-/// "SDK not initialized" errors. This validates the fix for the race condition
-/// where threads could proceed before Sz_init() completed.
+/// Concurrent first use of one session from many threads: each thread's first call binds the
+/// session on that thread (v5 builds a per-thread processor on first touch), and none may see an
+/// uninitialized engine.
 #[test]
 #[serial]
 fn test_concurrent_engine_initialization() -> SzResult<()> {
-    use std::sync::Arc;
     use std::thread;
 
     // Clean up any existing global instance first
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
-    // Initialize environment - already returns Arc<SzEnvironmentCore>
     let env = ExampleEnvironment::initialize("sz-rust-sdk-concurrent-init-test")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-concurrent-init-test")?;
 
-    // Spawn multiple threads that all try to get_engine() simultaneously
     const NUM_THREADS: usize = 8;
-    let mut handles = Vec::with_capacity(NUM_THREADS);
+    let failures: Vec<String> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..NUM_THREADS)
+            .map(|i| {
+                let session = &session;
+                scope.spawn(move || {
+                    session
+                        .get_engine()
+                        .and_then(|engine| engine.count_redo_records())
+                        .map(|_| ())
+                        .map_err(|e| format!("Thread {i} error: {e}"))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, h)| match h.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(_) => Some(format!("Thread {i} panicked")),
+            })
+            .collect()
+    });
 
-    for i in 0..NUM_THREADS {
-        let env_clone = Arc::clone(&env);
-        let handle = thread::spawn(move || -> Result<(), String> {
-            // All threads try to get_engine() at roughly the same time
-            // Before the fix, some threads would get "SDK not initialized"
-            match env_clone.get_engine() {
-                Ok(_engine) => {
-                    eprintln!("Thread {i} successfully got engine");
-                    Ok(())
-                }
-                Err(e) => {
-                    let err_msg = e.to_string();
-                    eprintln!("Thread {i} failed: {err_msg}");
-                    Err(err_msg)
-                }
-            }
-        });
-        handles.push(handle);
-    }
-
-    // Collect results from all threads
-    let mut failures = Vec::new();
-    for (i, handle) in handles.into_iter().enumerate() {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => failures.push(format!("Thread {i} error: {e}")),
-            Err(_) => failures.push(format!("Thread {i} panicked")),
-        }
-    }
-
-    // Now cleanup - threads have already joined so their refs are gone
-    // The only remaining reference is env
     ExampleEnvironment::cleanup(env)?;
-
-    // All threads must succeed
     if !failures.is_empty() {
         return Err(SzError::unrecoverable(format!(
             "Concurrent initialization failed:\n{}",
             failures.join("\n")
         )));
     }
-
-    eprintln!("All {NUM_THREADS} threads successfully initialized engine concurrently");
+    eprintln!("All {NUM_THREADS} threads used the session concurrently");
     Ok(())
 }
 
-/// Test destroy ownership semantics with Arc::try_unwrap
-/// Verifies that destroy() only succeeds when caller has sole ownership.
-/// This ensures safe cleanup - you can't destroy while others still hold references.
+/// v5 destroy semantics: `destroy(&self)` runs whatever the `Arc` strong count. Every clone sees
+/// the destroyed environment, the singleton is emptied, and the next `get_instance` initializes
+/// a new environment.
 #[test]
 #[serial]
 fn test_destroy_ownership_semantics() -> SzResult<()> {
@@ -304,63 +307,25 @@ fn test_destroy_ownership_semantics() -> SzResult<()> {
     // Clean up any existing global instance first
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
-    // Initialize environment
     let env = ExampleEnvironment::initialize("sz-rust-sdk-destroy-ownership-test")?;
-
-    // Create additional reference
     let env_clone = Arc::clone(&env);
 
-    // Try to destroy with multiple references - should fail
-    let destroy_result = env.destroy();
-    assert!(
-        destroy_result.is_err(),
-        "destroy() should fail when other references exist"
-    );
-
-    // The error message should indicate other references exist
-    if let Err(e) = destroy_result {
-        let msg = e.to_string();
-        assert!(
-            msg.contains("other references"),
-            "Error should mention 'other references': {msg}"
-        );
-    }
-
-    // Environment should still be usable via the clone
-    assert!(
-        !env_clone.is_destroyed(),
-        "Environment should not be destroyed after failed destroy()"
-    );
-
-    // Get a fresh reference from the singleton
-    let env_fresh = SzEnvironmentCore::try_get_instance()
-        .expect("Singleton should still exist after failed destroy()");
-
-    // Verify it's the same instance
-    assert!(
-        Arc::ptr_eq(&env_clone, &env_fresh),
-        "Should get same instance from singleton"
-    );
-
-    // Now drop all references except one
-    drop(env_clone);
-    drop(env_fresh);
-
-    // Get sole reference and destroy
-    let env_sole = SzEnvironmentCore::try_get_instance().expect("Singleton should still exist");
-
-    let destroy_result = env_sole.destroy();
-    assert!(
-        destroy_result.is_ok(),
-        "destroy() should succeed with sole ownership: {:?}",
-        destroy_result.err()
-    );
-
-    // Singleton should now be empty
+    env.destroy()?;
+    assert!(env_clone.is_destroyed(), "the clone must see the destroy");
     assert!(
         SzEnvironmentCore::try_get_instance().is_none(),
-        "Singleton should be None after successful destroy()"
+        "Singleton should be None after destroy()"
     );
+    // A second destroy is a no-op.
+    env_clone.destroy()?;
+
+    let fresh = ExampleEnvironment::initialize("sz-rust-sdk-destroy-ownership-test")?;
+    assert!(
+        !Arc::ptr_eq(&fresh, &env_clone),
+        "a new environment after destroy"
+    );
+    assert!(!fresh.is_destroyed());
+    ExampleEnvironment::cleanup(fresh)?;
 
     eprintln!("Destroy ownership semantics test passed");
     Ok(())
@@ -379,10 +344,12 @@ fn test_config_manager_reads_from_database_after_destroy() -> SzResult<()> {
     // === FIRST RUN ===
     eprintln!("\n=== FIRST RUN - Create config ===");
     let env1 = ExampleEnvironment::initialize("test-config-db-read-1")?;
+    // The same in-memory repository in both runs: its data outlives the environment's destroy.
+    let session = ExampleEnvironment::open_session(&env1, "test-config-db-read")?;
     eprintln!("  First instance ptr: {:p}", Arc::as_ptr(&env1));
 
     // Get the config that was automatically set up by ExampleEnvironment
-    let config_mgr1 = env1.get_config_manager()?;
+    let config_mgr1 = session.get_config_manager()?;
     let config_id1 = config_mgr1.get_default_config_id()?;
 
     eprintln!("  Config ID in shared database: {config_id1}");
@@ -403,10 +370,11 @@ fn test_config_manager_reads_from_database_after_destroy() -> SzResult<()> {
     // === SECOND RUN - Read config from same database ===
     eprintln!("\n=== SECOND RUN - Read from same shared database ===");
     let env2 = ExampleEnvironment::initialize("test-config-db-read-2")?;
+    let session = ExampleEnvironment::open_session(&env2, "test-config-db-read")?;
     eprintln!("  Second instance ptr: {:p}", Arc::as_ptr(&env2));
 
     // Get ConfigManager for shared database
-    let config_mgr2 = env2.get_config_manager()?;
+    let config_mgr2 = session.get_config_manager()?;
 
     // FIXED: After fix, ConfigMgr correctly reads from database (not stale cache)
     // Since we're using the same shared database, we expect the same config ID

@@ -37,13 +37,14 @@ fn main() -> SzResult<()> {
     // --- Producer: load records and snapshot the datastore -------------------
     println!("=== Producer: loading records and taking a snapshot ===");
     let env = ExampleEnvironment::initialize("snapshot-restore-producer")?;
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "snapshot-restore-producer")?;
+    let engine = session.get_engine()?;
     for (record_id, record) in records() {
         engine.add_record(DATA_SOURCE, record_id, record, None)?;
     }
     println!("Loaded {} records", records().len());
 
-    env.export_datastore_snapshot(&snapshot_path)?;
+    export_datastore_snapshot(&session, &snapshot_path)?;
     println!("Snapshot written to {}", snapshot_path.display());
 
     // Tear down the environment. With internal:// this destroys the in-memory
@@ -54,10 +55,11 @@ fn main() -> SzResult<()> {
     // --- Consumer: warm-start from the snapshot ------------------------------
     println!("\n=== Consumer: restoring from the snapshot ===");
     let env = ExampleEnvironment::initialize("snapshot-restore-consumer")?;
-    env.import_datastore_snapshot(&snapshot_path)?;
+    let session = ExampleEnvironment::open_session(&env, "snapshot-restore-consumer")?;
+    import_datastore_snapshot(&session, &snapshot_path)?;
     println!("Datastore restored from {}", snapshot_path.display());
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
 
     // The restored engine is fully live: search and why work without re-ingesting.
     let search = engine.search_by_attributes(

@@ -1,0 +1,271 @@
+//! v5 sessions: one environment per process, one `SzSession` per repository.
+//!
+//! Every test uses the real libSz (no mocks); repositories are `internal://` (in-memory) stores,
+//! one per name. Test data: `tests/data/sessions.json`.
+
+mod common;
+
+use serial_test::serial;
+use std::collections::BTreeMap;
+use sz_rust_sdk::helpers::{ExampleEnvironment, test_repo_settings};
+use sz_rust_sdk::prelude::*;
+
+/// Spec §5: dropping a session closes it NOW, even while an engine from it is still held. The
+/// engine holds only the session handle, so it cannot keep the session alive: its next call fails
+/// with `SessionClosed`.
+#[test]
+#[serial]
+fn engine_errors_after_session_drop() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-drop")?;
+    let s = env
+        .session_builder()
+        .name("a")
+        .settings(&test_repo_settings("a"))
+        .open()?;
+    let engine = s.get_engine()?;
+    drop(s);
+    let result = engine.add_record("TEST", "1", r#"{"NAME_FULL":"X"}"#, None);
+    assert!(
+        matches!(result, Err(SzError::SessionClosed(_))),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// Each session is its own repository with its own config: the same records loaded into two
+/// sessions resolve exactly as they do in a baseline repository loaded alone (byte for byte), and
+/// a data source that only B's config has is refused by A (Task 16's TwoSessionsEndToEnd).
+#[test]
+#[serial]
+fn two_sessions_isolated() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("two-sessions")?;
+    let records = common::records()?;
+    let data_source = common::scalar("data_source")?;
+    let extra = common::scalar("extra_data_source")?;
+
+    let mut baseline = BTreeMap::new();
+    {
+        let session = ExampleEnvironment::open_session_with_data_sources(
+            &env,
+            "two-sessions-baseline",
+            &[data_source.as_str()],
+        )?;
+        let engine = session.get_engine()?;
+        for record in &records {
+            engine.add_record(&record.data_source, &record.record_id, &record.json, None)?;
+        }
+        for record in &records {
+            let entity = engine.get_entity(
+                EntityRef::Record {
+                    data_source: &record.data_source,
+                    record_id: &record.record_id,
+                },
+                None,
+            )?;
+            baseline.insert(record.record_id.clone(), entity);
+        }
+        session.close()?;
+    }
+
+    let a = ExampleEnvironment::open_session_with_data_sources(
+        &env,
+        "two-sessions-a",
+        &[data_source.as_str()],
+    )?;
+    let b = ExampleEnvironment::open_session_with_data_sources(
+        &env,
+        "two-sessions-b",
+        &[data_source.as_str(), extra.as_str()],
+    )?;
+    let (engine_a, engine_b) = (a.get_engine()?, b.get_engine()?);
+    for record in &records {
+        for engine in [&engine_a, &engine_b] {
+            engine.add_record(&record.data_source, &record.record_id, &record.json, None)?;
+        }
+    }
+    for record in &records {
+        let key = EntityRef::Record {
+            data_source: &record.data_source,
+            record_id: &record.record_id,
+        };
+        let expected = &baseline[&record.record_id];
+        assert_eq!(
+            &engine_a.get_entity(key.clone(), None)?,
+            expected,
+            "A {}",
+            record.record_id
+        );
+        assert_eq!(
+            &engine_b.get_entity(key, None)?,
+            expected,
+            "B {}",
+            record.record_id
+        );
+    }
+
+    let watch = common::record("extra_record")?;
+    engine_b.add_record(&watch.data_source, &watch.record_id, &watch.json, None)?;
+    let refused = engine_a.add_record(&watch.data_source, &watch.record_id, &watch.json, None);
+    assert!(
+        matches!(refused, Err(SzError::UnknownDataSource(_))),
+        "A loaded a record of a data source only B's config has: {refused:?}"
+    );
+    let missing = engine_a.get_record(&watch.data_source, &watch.record_id, None);
+    assert!(missing.is_err(), "A found B's record: {missing:?}");
+
+    a.close()?;
+    b.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
+/// A session opens on an empty repository (no config): its config manager works at once, and its
+/// engine reports no active config until a config is registered and the session reinitializes.
+#[test]
+#[serial]
+fn session_bootstraps_empty_repository() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-bootstrap")?;
+    let session = env
+        .session_builder()
+        .name("session-bootstrap")
+        .settings(&test_repo_settings("session-bootstrap"))
+        .open()?;
+    assert_eq!(session.name(), "session-bootstrap");
+    let config_manager = session.get_config_manager()?;
+    assert_eq!(config_manager.get_default_config_id()?, 0);
+    let no_config = session.get_active_config_id();
+    assert!(
+        matches!(&no_config, Err(e) if e.error_code() == Some(9836)),
+        "{no_config:?}"
+    );
+
+    let config = env.create_config()?;
+    let config_id = config_manager.register_config(&config.export()?, Some("bootstrap"))?;
+    config_manager.set_default_config_id(config_id)?;
+    session.reinitialize(config_id)?;
+    assert_eq!(session.get_active_config_id()?, config_id);
+    let probe = common::session_data()?;
+    session.get_engine()?.add_record(
+        probe["probe_data_source"].as_str().unwrap_or_default(),
+        probe["probe_record_id"].as_str().unwrap_or_default(),
+        &probe["probe_record"].to_string(),
+        None,
+    )?;
+    session.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
+/// A session opened with an explicit config ID runs that config, not the repository default.
+#[test]
+#[serial]
+fn session_builder_config_id() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-config-id")?;
+    let first = ExampleEnvironment::open_session(&env, "session-config-id")?;
+    let config_manager = first.get_config_manager()?;
+    let default_id = config_manager.get_default_config_id()?;
+    let config = env.create_config()?;
+    config.register_data_source(&common::scalar("extra_data_source")?)?;
+    let other_id = config_manager.register_config(&config.export()?, Some("other"))?;
+    first.close()?;
+
+    let session = env
+        .session_builder()
+        .name("session-config-id")
+        .settings(&test_repo_settings("session-config-id"))
+        .config_id(other_id)
+        .open()?;
+    assert_ne!(other_id, default_id);
+    assert_eq!(session.get_active_config_id()?, other_id);
+    session.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
+/// The same repository cannot be open in two sessions at once (SENZ9826).
+#[test]
+#[serial]
+fn same_repository_twice_refused() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-twice")?;
+    let settings = test_repo_settings("session-twice");
+    let first = env
+        .session_builder()
+        .name("twice-1")
+        .settings(&settings)
+        .open()?;
+    let second = env
+        .session_builder()
+        .name("twice-2")
+        .settings(&settings)
+        .open();
+    assert!(
+        matches!(&second, Err(e) if e.error_code() == Some(9826)),
+        "{:?}",
+        second.as_ref().map(|s| s.name().to_string())
+    );
+    first.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
+/// Spec §5 "Builder reaches the environment": a session needs a name and settings.
+#[test]
+#[serial]
+fn session_builder_requires_name_and_settings() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-builder-args")?;
+    let no_name = env
+        .session_builder()
+        .settings(&test_repo_settings("x"))
+        .open();
+    assert!(matches!(no_name, Err(SzError::BadInput(_))));
+    let no_settings = env.session_builder().name("x").open();
+    assert!(matches!(no_settings, Err(SzError::BadInput(_))));
+    ExampleEnvironment::cleanup(env)
+}
+
+/// R64: the diagnostic purges only the repository it names (`repositoryId` from
+/// `get_repository_info`); another ID is refused before anything is deleted (SENZ9825).
+#[test]
+#[serial]
+fn purge_repository_takes_expected_repository_id() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-purge")?;
+    let session = ExampleEnvironment::open_session(&env, "session-purge")?;
+    let probe = common::session_data()?;
+    let (data_source, record_id) = (
+        probe["probe_data_source"].as_str().unwrap_or_default(),
+        probe["probe_record_id"].as_str().unwrap_or_default(),
+    );
+    let engine = session.get_engine()?;
+    engine.add_record(
+        data_source,
+        record_id,
+        &probe["probe_record"].to_string(),
+        None,
+    )?;
+
+    let diagnostic = session.get_diagnostic()?;
+    let info: serde_json::Value = serde_json::from_str(&diagnostic.get_repository_info()?)?;
+    let repository_id = info["repositoryId"]
+        .as_str()
+        .ok_or_else(|| SzError::bad_input(format!("no repositoryId in {info}")))?
+        .to_string();
+
+    let wrong = diagnostic.purge_repository("not-this-repository");
+    assert!(
+        matches!(&wrong, Err(e) if e.error_code() == Some(9825)),
+        "{wrong:?}"
+    );
+    assert!(engine.get_record(data_source, record_id, None).is_ok());
+
+    diagnostic.purge_repository(&repository_id)?;
+    let gone = engine.get_record(data_source, record_id, None);
+    assert!(matches!(gone, Err(SzError::NotFound(_))), "{gone:?}");
+    session.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
+/// `SzSessionCore` is an owned value the application may share across threads.
+#[test]
+fn session_core_is_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SzSessionCore>();
+    assert_send_sync::<Box<dyn SzSession>>();
+    assert_send_sync::<Box<dyn SzConfig>>();
+    assert_send_sync::<Box<dyn SzConfigManager>>();
+}

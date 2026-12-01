@@ -17,7 +17,8 @@ fn test_find_path_entities_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-entities-not-found")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-entities-not-found")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find path entities not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -33,7 +34,8 @@ fn test_find_path_with_parameters() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-with-parameters")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-with-parameters")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find path with parameters testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -49,7 +51,8 @@ fn test_find_path_invalid_max_degrees() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-invalid-max-degrees")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-invalid-max-degrees")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find path invalid max degrees testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +68,8 @@ fn test_find_path_flag_combinations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-flag-combinations")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-flag-combinations")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find path flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -81,7 +85,8 @@ fn test_find_network_entity_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-entity-not-found")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-entity-not-found")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network entity not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -97,7 +102,8 @@ fn test_find_network_multiple_entities() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-multiple-entities")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-multiple-entities")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network multiple entities testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -113,7 +119,8 @@ fn test_find_network_invalid_entity_ids() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-invalid-entity-ids")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-invalid-entity-ids")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network invalid entity IDs testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -129,7 +136,8 @@ fn test_find_network_flag_combinations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-flag-combinations")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-flag-combinations")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -145,7 +153,8 @@ fn test_find_network_boundary_conditions() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-boundary-conditions")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-boundary-conditions")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network boundary conditions testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -161,7 +170,8 @@ fn test_find_path_same_entity() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-same-entity")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-same-entity")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find path same entity testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -177,7 +187,8 @@ fn test_find_network_empty_entity_list() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-empty-entity-list")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-empty-entity-list")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for find network empty entity list testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -193,7 +204,9 @@ fn test_graph_operations_parameter_variations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-graph-operations-parameter-variations")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        ExampleEnvironment::open_session(&env, "test-graph-operations-parameter-variations")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for graph operations parameter variations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -208,7 +221,8 @@ fn test_find_path_by_record_id_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-by-record-id-not-found")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-by-record-id-not-found")?;
+    let engine = session.get_engine()?;
 
     let result = engine.find_path_by_record_id(
         "TEST",
@@ -234,7 +248,8 @@ fn test_find_path_by_record_id_valid() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-by-record-id-valid")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-by-record-id-valid")?;
+    let engine = session.get_engine()?;
 
     engine.add_record("TEST", "FPBR_1001", r#"{"NAME_FULL": "John Smith"}"#, None)?;
     engine.add_record("TEST", "FPBR_1002", r#"{"NAME_FULL": "Jane Doe"}"#, None)?;
@@ -263,7 +278,8 @@ fn test_find_path_by_record_id_with_flags() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-by-record-id-flags")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-by-record-id-flags")?;
+    let engine = session.get_engine()?;
 
     engine.add_record(
         "TEST",
@@ -297,7 +313,9 @@ fn test_find_network_by_record_id_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-by-record-id-not-found")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        ExampleEnvironment::open_session(&env, "test-find-network-by-record-id-not-found")?;
+    let engine = session.get_engine()?;
 
     let result = engine.find_network_by_record_id(
         &[("TEST", "NONEXISTENT_NET_1"), ("TEST", "NONEXISTENT_NET_2")],
@@ -319,7 +337,8 @@ fn test_find_network_by_record_id_valid() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-by-record-id-valid")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-by-record-id-valid")?;
+    let engine = session.get_engine()?;
 
     engine.add_record(
         "TEST",
@@ -345,7 +364,8 @@ fn test_find_network_by_record_id_with_flags() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-by-record-id-flags")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-network-by-record-id-flags")?;
+    let engine = session.get_engine()?;
 
     engine.add_record("TEST", "FNBRF_1001", r#"{"NAME_FULL": "Diana Blue"}"#, None)?;
 
@@ -370,7 +390,8 @@ fn test_find_path_by_entity_id_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-path-by-entity-id-not-found")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-path-by-entity-id-not-found")?;
+    let engine = session.get_engine()?;
 
     let result = engine.find_path_by_entity_id(999999, 999998, 3, None, None, None);
     assert!(result.is_err());
@@ -387,7 +408,9 @@ fn test_find_network_by_entity_id_not_found() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("test-find-network-by-entity-id-not-found")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        ExampleEnvironment::open_session(&env, "test-find-network-by-entity-id-not-found")?;
+    let engine = session.get_engine()?;
 
     let result = engine.find_network_by_entity_id(&[999999, 999998], 3, 1, 100, None);
     assert!(result.is_err());

@@ -13,9 +13,10 @@ fn main() -> SzResult<()> {
     // Initialize environment using the helper utility
     println!("Initializing Senzing environment...");
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("engine-operations")?);
+    let session = ExampleEnvironment::open_session(&env, "engine-operations")?;
     println!("✅ Environment ready!\n");
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     println!("✅ Senzing engine ready for operations\n");
 
     // 1. Search by attributes

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking: Senzing v5 multi-repository)
+
+- **Sessions.** The SDK binds the v5 C API (`SzEnvironment_*`, `SzSession_*`, `SzEngine_*(handle)`, `_V5` config/diagnostic/product). New `SzSession` trait and `SzSessionCore` (one repository each), opened with `env.session_builder().name(..).settings(..).config_id(..).open()` (`open()` is `#[must_use]`). `SzEnvironment` now keeps only process-level parts: `is_destroyed`, `get_product`, `get_logging`, `session_builder`, `create_config`, `create_config_from_definition`. `get_engine`, `get_config_manager`, `get_diagnostic`, `get_active_config_id` and `reinitialize` moved to the session; the v4 environment methods, `SzEnvironmentCoreBuilder::config_id`, `get_config_id()` and the subsystem init guards are gone.
+- **Ownership.** Engines, config managers and diagnostics hold only the session handle (no `Arc`). Dropping or `close()`-ing the session closes it at once; derived objects then fail with `SzError::SessionClosed`. `close(self)` returns the native result. `Drop` never closes twice: SENZ9818 counts as success, SENZ9820 (drop inside a call on the session, e.g. a log callback) is recorded and the native close completes when the call exits.
+- **Environment.** `get_instance` initializes the runtime eagerly (`SzEnvironment_init`) and stores the instance only on success; different runtime settings or verbose flag for the active environment is a `Configuration` error. `destroy(&self)` closes every session regardless of `Arc` count. Runtime settings take the runtime groups only; repository groups (`SQL`, `ER`, ...) go to the session (SENZ9810 otherwise).
+- **Errors.** New `SessionClosed` (9818), `SessionCapReached` (9819), `CloseInCall` (9820) and `SessionFaulted` (9824, 9833) variants and categories; `SzComponent::{Environment, Session}`; session errors name the session. `szerrors.json` and the generated taxonomy updated from G2.
+- **Diagnostic.** `purge_repository(expected_repository_id)`: pass the `repositoryId` from `get_repository_info()`; another ID is refused (SENZ9825).
+- **Config manager.** `create_config`/`create_config_from_definition` moved to the environment (process-level); new `check_config_for_process` (metaphone/runtime compatibility). `import_datastore_snapshot(&session, path)` checks the snapshot config before setting it as default, so a mismatch leaves the default unchanged; `export_datastore_snapshot(&session, path)`.
+- **Logging.** `SzLogRecord::session()` / `SzLogEntry.session` name the session a record came from (size-checked); registration uses `SzLogging_registerCallbackEx` (process scope). v5 records carry timestamp and thread ID, so two previously ignored logging tests now run.
+- **Engine.** `find_path` passes the avoid/required entity JSON to the native call; `ExportHandle` is `u64`.
+- Tests, examples, code snippets and doctests ported to sessions; new `tests/sz_session_test.rs` and `tests/sz_session_lifecycle_test.rs`.
+
 ### Added
 
 - `SzEnvironmentCore::builder()` (`SzEnvironmentCoreBuilder`: `module_name`, `settings`, `verbose_logging`, `config_id`, `build`) — parity with `SzCoreEnvironment.newBuilder().configId(..)` in the Java/C#/Swift SDKs. With `config_id` set, the engine starts with `Sz_initWithConfigID` and the diagnostic with `SzDiagnostic_initWithConfigID` instead of the datastore default. `build()` returns the active singleton like `get_instance`, and returns `Configuration` if a requested config ID differs from the active environment's (use `reinitialize` to switch). `get_instance` is unchanged.

@@ -34,7 +34,7 @@ The SDK is organized into several core components:
 
 - Rust 1.88+ (2024 edition)
 - Senzing v4 SDK
-- Senzing v4.5+ (SzLogging needs `libSzLogging.h`, first shipped in 4.5.0; `ExampleEnvironment` uses the `internal://` in-memory database)
+- Senzing v5 (the `SzEnvironment_*` / `SzSession_*` C API: one environment, one session per repository; `ExampleEnvironment` opens per-name `internal://` in-memory repositories)
 
 ### Platform-Specific Installation
 
@@ -130,29 +130,33 @@ The SDK version tracks the minimum Senzing SDK version it supports: **major.mino
 use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
-    // Build settings JSON (paths vary by platform - see Prerequisites above)
-    let settings = r#"{
+    // Runtime settings: the process-level groups only (paths vary by platform - see
+    // Prerequisites above). The environment initializes the runtime once per process.
+    let runtime = r#"{
         "PIPELINE": {
             "CONFIGPATH": "/opt/homebrew/opt/senzing/er/resources/templates",
             "RESOURCEPATH": "/opt/homebrew/opt/senzing/er/resources",
             "SUPPORTPATH": "/opt/homebrew/opt/senzing/data"
-        },
-        "SQL": {"CONNECTION": "internal://"}
+        }
     }"#;
+    let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
 
-    // Initialize - SzEnvironmentCore is the only concrete type you use directly
-    let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
+    // One session per repository: its settings are the session groups (SQL, ER, ...)
+    let session = env
+        .session_builder()
+        .name("customers")
+        .settings(r#"{"SQL": {"CONNECTION": "internal://na:na@/customers"}}"#)
+        .open()?;
 
-    // All other interfaces are traits (Box<dyn SzEngine>, Box<dyn SzConfig>, etc.)
-    let engine = env.get_engine()?;
-    let config_mgr = env.get_config_manager()?;
-
-    // Register a data source via config
-    let config = config_mgr.create_config()?;
+    // Register a data source and make it the repository's default config
+    let config = env.create_config()?;
     config.register_data_source("CUSTOMERS")?;
-    let config_json = config.export()?;
-    config_mgr.set_default_config(&config_json, Some("Added CUSTOMERS"))?;
+    let config_mgr = session.get_config_manager()?;
+    let config_id = config_mgr.set_default_config(&config.export()?, Some("Added CUSTOMERS"))?;
+    session.reinitialize(config_id)?;
 
+    // Engines, config managers and diagnostics come from the session
+    let engine = session.get_engine()?;
     // Add a record
     let record = r#"{"NAME_FULL": "John Smith", "EMAIL_ADDRESS": "john@example.com"}"#;
     engine.add_record("CUSTOMERS", "CUST001", record, None)?;
@@ -166,20 +170,27 @@ fn main() -> SzResult<()> {
 }
 ```
 
-### Starting with a Specific Configuration
+### Sessions (v5)
 
-By default the engine and diagnostic start with the datastore's default configuration. To start them with another registered configuration (`Sz_initWithConfigID`, as `SzCoreEnvironment.newBuilder().configId(..)` does in the Java and C# SDKs), use the builder:
+One process holds one `SzEnvironmentCore` and any number of sessions, one per repository, each
+with its own ER config. The environment keeps only process-level parts (`get_product`,
+`get_logging`, `create_config`); everything that touches a repository lives on the session.
 
-```rust
-let env = SzEnvironmentCore::builder()
-    .module_name("my-app")
-    .settings(settings)
-    .config_id(config_id) // a ConfigId, or an Option<ConfigId>
-    .build()?;
-assert_eq!(env.get_active_config_id()?, config_id);
-```
-
-Native subsystems still initialize on first use, so an unregistered ID is reported by the first `get_engine()` or `get_diagnostic()`. `env.reinitialize(id)` switches a running environment: it re-inits the engine, and the diagnostic too if it is initialized. `env.get_config_id()` returns the ID in use (`None` = datastore default).
+- **Ownership.** The session owns what is derived from it, and nothing derived keeps it alive:
+  engines, config managers and diagnostics hold only the session handle. Dropping the session
+  closes it at once; calls through objects derived from it then fail with
+  `SzError::SessionClosed`. `session.close()` does the same and returns the native result.
+- **Config per session.** `session_builder().config_id(id)` opens a session on a registered config
+  other than the repository default; `session.reinitialize(id)` switches one session in place
+  without touching the others; `session.get_active_config_id()` returns the one it runs.
+- **Destroy.** `env.destroy()` closes every open session, whoever still holds them. The runtime
+  settings cannot change for the life of the process (SENZ9814 after a destroy).
+- **Errors.** `SessionClosed` (SENZ9818), `SessionCapReached` (SENZ9819, past
+  `PIPELINE.MAX_CONCURRENT_SESSIONS`), `CloseInCall` (SENZ9820: close or drop inside a call on the
+  same session, such as a log callback; the session closes when that call exits) and
+  `SessionFaulted` (SENZ9824/9833).
+- **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
+  `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
 
 ## Usage Pattern
 
@@ -188,6 +199,7 @@ The SDK follows a "concrete entry point, trait interfaces" pattern:
 | Component           | Type                               | Purpose                                          |
 | ------------------- | ---------------------------------- | ------------------------------------------------ |
 | `SzEnvironmentCore` | Concrete struct                    | Entry point - use `get_instance()` to initialize |
+| `SzSessionCore`     | Concrete struct                    | One repository - from `env.session_builder()`    |
 | `SzEngine`          | Trait (`Box<dyn SzEngine>`)        | Entity resolution operations                     |
 | `SzConfig`          | Trait (`Box<dyn SzConfig>`)        | Configuration editing                            |
 | `SzConfigManager`   | Trait (`Box<dyn SzConfigManager>`) | Configuration lifecycle                          |
@@ -471,12 +483,13 @@ let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::ge
 let logging = env.get_logging()?;
 let registration = logging.register(SzLogLevel::Info, |record| {
     println!("[{}] {} {}", record.level(), record.module(), record); // Bare: message text only
-})?;                                  // register BEFORE the engine is initialized (4.5.0)
-let engine = env.get_engine()?;       // initialization is logged to the callback
-// ... work ...
+})?;
+let session = ExampleEnvironment::open_session(&env, "my-repo")?; // the open is logged
+let engine = session.get_engine()?;
+// ... work ... (record.session() names the session a record came from)
 drop(engine);
-env.destroy()?;
-drop(registration);                   // unregister AFTER destroy (4.5.0)
+env.destroy()?;                       // closes the session
+drop(registration);
 
 logging.set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
 logging.set_default_format(SzLogFormat::Jsonl)?; // after the output on 4.5.0

@@ -13,7 +13,8 @@ use sz_rust_sdk::prelude::*;
 #[serial]
 fn test_get_entity_by_entity_id_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-get-entity-by-entity-id")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-get-entity-by-entity-id")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for entity ID testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -26,7 +27,8 @@ fn test_get_entity_by_entity_id_not_found() -> SzResult<()> {
 #[serial]
 fn test_get_entity_by_record_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-get-entity-by-record")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-get-entity-by-record")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for entity by record testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -39,7 +41,8 @@ fn test_get_entity_by_record_not_found() -> SzResult<()> {
 #[serial]
 fn test_get_record_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-get-record-not-found")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-get-record-not-found")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for record testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -52,7 +55,8 @@ fn test_get_record_not_found() -> SzResult<()> {
 #[serial]
 fn test_search_by_attributes_no_results() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-search-by-attributes")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-search-by-attributes")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for search by attributes testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +69,8 @@ fn test_search_by_attributes_no_results() -> SzResult<()> {
 #[serial]
 fn test_search_by_attributes_with_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-search-by-attributes-flags")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-search-by-attributes-flags")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for search flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -78,7 +83,8 @@ fn test_search_by_attributes_with_flags() -> SzResult<()> {
 #[serial]
 fn test_find_interesting_entities_by_entity_id_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-find-interesting-entities")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-interesting-entities")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for interesting entities testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -91,7 +97,8 @@ fn test_find_interesting_entities_by_entity_id_not_found() -> SzResult<()> {
 #[serial]
 fn test_find_interesting_entities_by_record_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-find-interesting-by-record")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-find-interesting-by-record")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for interesting entities by record testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -104,7 +111,8 @@ fn test_find_interesting_entities_by_record_not_found() -> SzResult<()> {
 #[serial]
 fn test_search_by_attributes_invalid_json() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-search-invalid-json")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-search-invalid-json")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for invalid JSON testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -117,7 +125,8 @@ fn test_search_by_attributes_invalid_json() -> SzResult<()> {
 #[serial]
 fn test_read_operations_flag_combinations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-read-operations-flags")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-read-operations-flags")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -130,7 +139,8 @@ fn test_read_operations_flag_combinations() -> SzResult<()> {
 #[serial]
 fn test_search_by_attributes_empty() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-search-empty-criteria")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-search-empty-criteria")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for empty criteria testing");
 
     ExampleEnvironment::cleanup(env)?;

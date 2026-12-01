@@ -26,10 +26,11 @@ fn main() -> SzResult<()> {
     // Remove any existing environment configuration
     unsafe { std::env::remove_var("SENZING_ENGINE_CONFIGURATION_JSON") };
 
-    // Use a test settings string since this test is focused on singleton pattern validation
-    // not actual database connectivity. The settings don't need to be valid for this test.
-    let settings = r#"{"PIPELINE":{"CONFIGPATH":"/etc/opt/senzing","RESOURCEPATH":"/opt/senzing/er/resources","SUPPORTPATH":"/opt/senzing/data"},"SQL":{"CONNECTION":"internal://"}}"#;
-    let env1 = SzEnvironmentCore::get_instance("test-module-1", settings, true)?;
+    // v5 initializes the runtime eagerly, so the settings must be valid runtime settings (no
+    // session groups such as SQL). The helper builds them from SENZING_DIR.
+    let env1 = sz_rust_sdk::helpers::ExampleEnvironment::initialize("test-module-1")?;
+    let settings = env1.get_ini_params().to_string();
+    let settings = settings.as_str();
     println!(
         "✅ First instance created: {:p}",
         std::sync::Arc::as_ptr(&env1)
@@ -54,7 +55,7 @@ fn main() -> SzResult<()> {
 
     // Test 4: Try to call get_instance with same parameters - should succeed
     println!("\n4. Testing get_instance() with same parameters...");
-    let env2 = SzEnvironmentCore::get_instance("test-module-1", settings, true)?;
+    let env2 = SzEnvironmentCore::get_instance("test-module-1", settings, false)?;
     println!(
         "✅ get_instance() with same parameters succeeded: {:p}",
         std::sync::Arc::as_ptr(&env2)
@@ -70,7 +71,7 @@ fn main() -> SzResult<()> {
 
     // Test 5: Try to call get_instance with different module name - should succeed (module name can differ)
     println!("\n5. Testing get_instance() with different module name...");
-    match SzEnvironmentCore::get_instance("test-module-2", settings, true) {
+    match SzEnvironmentCore::get_instance("test-module-2", settings, false) {
         Ok(env3) => {
             println!(
                 "✅ get_instance() with different module name succeeded (module names can differ)"
@@ -97,8 +98,11 @@ fn main() -> SzResult<()> {
 
     // Test 6: Try to call get_instance with different ini_params - should fail
     println!("\n6. Testing get_instance() with different ini_params...");
-    let different_settings = r#"{"PIPELINE":{"CONFIGPATH":"/etc/opt/senzing","RESOURCEPATH":"/opt/senzing/er/resources","SUPPORTPATH":"/opt/senzing/data"},"SQL":{"CONNECTION":"sqlite3://na:na@different"}}"#;
-    match SzEnvironmentCore::get_instance("test-module-1", different_settings, true) {
+    let mut different: serde_json::Value = serde_json::from_str(settings)?;
+    different["PIPELINE"]["LICENSESTRINGBASE64"] = serde_json::json!("different");
+    let different_settings = different.to_string();
+    let different_settings = different_settings.as_str();
+    match SzEnvironmentCore::get_instance("test-module-1", different_settings, false) {
         Ok(_) => {
             println!("❌ ERROR: get_instance() with different ini_params should have failed!");
             return Err(SzError::unknown("Parameter validation failed".to_string()));
@@ -110,7 +114,7 @@ fn main() -> SzResult<()> {
 
     // Test 7: Try to call get_instance with different verbose_logging - should fail
     println!("\n7. Testing get_instance() with different verbose_logging...");
-    match SzEnvironmentCore::get_instance("test-module-1", settings, false) {
+    match SzEnvironmentCore::get_instance("test-module-1", settings, true) {
         Ok(_) => {
             println!("❌ ERROR: get_instance() with different verbose_logging should have failed!");
             return Err(SzError::unknown("Parameter validation failed".to_string()));

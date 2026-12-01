@@ -9,6 +9,7 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     let path = std::env::temp_dir().join("senzing-default-output.jsonl");
     let env = ExampleEnvironment::initialize("logging-jsonl-file")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-jsonl-file")?;
     let logging = env.get_logging()?;
 
     // Senzing 4.5.0: change the default output only before the engine is initialized.
@@ -16,7 +17,7 @@ fn main() -> SzResult<()> {
     logging.set_default_format(SzLogFormat::Jsonl)?;
     logging.set_default_log_level(SzLogLevel::Debug)?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     engine.add_record("TEST", "JSONL_1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
     drop(engine);
     ExampleEnvironment::cleanup(env)?;

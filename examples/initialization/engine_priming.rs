@@ -6,7 +6,8 @@ use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-priming-example")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-priming-example")?;
+    let engine = session.get_engine()?;
 
     let start_time = Instant::now();
     engine.prime_engine()?;

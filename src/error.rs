@@ -196,6 +196,10 @@ pub enum SzComponent {
     Diagnostic,
     /// The product component ([`crate::traits::SzProduct`]).
     Product,
+    /// The environment: the v5 process tier ([`crate::traits::SzEnvironment`]).
+    Environment,
+    /// A session: the v5 repository tier ([`crate::traits::SzSession`]).
+    Session,
 }
 
 /// Error categories for hierarchy-based error handling.
@@ -267,6 +271,16 @@ pub enum ErrorCategory {
     EnvironmentDestroyed,
     /// An unknown or unclassified error (standalone category).
     Unknown,
+
+    // v5 session lifecycle (standalone categories)
+    /// The session is closed, closing, or its handle is not valid (SENZ9818).
+    SessionClosed,
+    /// Too many sessions are open (SENZ9819, `PIPELINE.MAX_CONCURRENT_SESSIONS`).
+    SessionCapReached,
+    /// The session is faulted and refuses every call until it is closed (SENZ9824, SENZ9833).
+    SessionFaulted,
+    /// A close or destroy from inside a call (or log callback) on the session (SENZ9820).
+    CloseInCall,
 }
 
 /// Error context carried by each [`SzError`] variant.
@@ -938,6 +952,23 @@ pub enum SzError {
     /// been destroyed.
     EnvironmentDestroyed(ErrorContext),
 
+    /// The session is closed, closing, or its handle is not valid (SENZ9818). Every object derived
+    /// from a session (engine, config manager, diagnostic, export) returns it once the session
+    /// was closed, dropped, or closed by the environment's destroy.
+    SessionClosed(ErrorContext),
+
+    /// Too many sessions are open at once (SENZ9819, `PIPELINE.MAX_CONCURRENT_SESSIONS`).
+    SessionCapReached(ErrorContext),
+
+    /// The session is faulted (SENZ9824), or its close timed out with a call still in flight and
+    /// left it faulted, holding its slot (SENZ9833): it refuses every call until it is closed.
+    SessionFaulted(ErrorContext),
+
+    /// A session close or environment destroy was made from inside a call on that session, such
+    /// as from a log callback (SENZ9820). The close is deferred: the session closes when the
+    /// outermost call exits.
+    CloseInCall(ErrorContext),
+
     /// FFI-related errors
     Ffi(ErrorContext),
 
@@ -968,6 +999,10 @@ impl std::fmt::Display for SzError {
             Self::Unhandled(ctx) => write!(f, "Unhandled error: {}", ctx),
             Self::UnknownDataSource(ctx) => write!(f, "Unknown data source: {}", ctx),
             Self::EnvironmentDestroyed(ctx) => write!(f, "Environment destroyed: {}", ctx),
+            Self::SessionClosed(ctx) => write!(f, "Session closed: {}", ctx),
+            Self::SessionCapReached(ctx) => write!(f, "Session cap reached: {}", ctx),
+            Self::SessionFaulted(ctx) => write!(f, "Session faulted: {}", ctx),
+            Self::CloseInCall(ctx) => write!(f, "Close in call: {}", ctx),
             Self::Ffi(ctx) => write!(f, "FFI error: {}", ctx),
             Self::Json(e) => write!(f, "JSON error: {}", e),
             Self::StringConversion(e) => write!(f, "String conversion error: {}", e),
@@ -994,6 +1029,10 @@ impl std::error::Error for SzError {
             | Self::Unhandled(ctx)
             | Self::UnknownDataSource(ctx)
             | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
             | Self::Ffi(ctx) => ctx.source.as_ref().map(|e| &**e as &dyn std::error::Error),
             Self::Json(e) => Some(e),
             Self::StringConversion(e) => Some(e),
@@ -1109,6 +1148,46 @@ impl SzError {
         Self::EnvironmentDestroyed(ErrorContext::new(message))
     }
 
+    /// Creates a new SessionClosed error
+    pub fn session_closed<S: Into<String>>(message: S) -> Self {
+        Self::SessionClosed(ErrorContext::new(message))
+    }
+
+    /// Prefixes the message with the session it came from (`session [name]: ...`).
+    pub(crate) fn in_session(mut self, name: &str) -> Self {
+        if let Some(ctx) = self.context_mut() {
+            ctx.message = format!("session [{name}]: {}", ctx.message);
+        }
+        self
+    }
+
+    fn context_mut(&mut self) -> Option<&mut ErrorContext> {
+        match self {
+            Self::BadInput(ctx)
+            | Self::Configuration(ctx)
+            | Self::Database(ctx)
+            | Self::License(ctx)
+            | Self::NotFound(ctx)
+            | Self::Retryable(ctx)
+            | Self::Unrecoverable(ctx)
+            | Self::Unknown(ctx)
+            | Self::NotInitialized(ctx)
+            | Self::DatabaseConnectionLost(ctx)
+            | Self::DatabaseTransient(ctx)
+            | Self::ReplaceConflict(ctx)
+            | Self::RetryTimeoutExceeded(ctx)
+            | Self::Unhandled(ctx)
+            | Self::UnknownDataSource(ctx)
+            | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
+            | Self::Ffi(ctx) => Some(ctx),
+            Self::Json(_) | Self::StringConversion(_) => None,
+        }
+    }
+
     // ========================================================================
     // Error Chain Inspection - Static Methods
     // ========================================================================
@@ -1201,6 +1280,10 @@ impl SzError {
             | Self::Unhandled(ctx)
             | Self::UnknownDataSource(ctx)
             | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
             | Self::Ffi(ctx) => ctx.code,
             Self::Json(_) | Self::StringConversion(_) => None,
         }
@@ -1243,6 +1326,10 @@ impl SzError {
             | Self::Unhandled(ctx)
             | Self::UnknownDataSource(ctx)
             | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
             | Self::Ffi(ctx) => ctx.component,
             Self::Json(_) | Self::StringConversion(_) => None,
         }
@@ -1283,6 +1370,10 @@ impl SzError {
             | Self::Unhandled(ctx)
             | Self::UnknownDataSource(ctx)
             | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
             | Self::Ffi(ctx) => &ctx.message,
             Self::Json(_) => "JSON error",
             Self::StringConversion(_) => "String conversion error",
@@ -1508,6 +1599,10 @@ impl SzError {
             Self::Configuration(_) => vec![ErrorCategory::Configuration],
             Self::ReplaceConflict(_) => vec![ErrorCategory::ReplaceConflict],
             Self::EnvironmentDestroyed(_) => vec![ErrorCategory::EnvironmentDestroyed],
+            Self::SessionClosed(_) => vec![ErrorCategory::SessionClosed],
+            Self::SessionCapReached(_) => vec![ErrorCategory::SessionCapReached],
+            Self::SessionFaulted(_) => vec![ErrorCategory::SessionFaulted],
+            Self::CloseInCall(_) => vec![ErrorCategory::CloseInCall],
             Self::Unknown(_) => vec![ErrorCategory::Unknown],
 
             // FFI errors (no hierarchy)
@@ -1573,6 +1668,10 @@ impl SzError {
             Self::Unrecoverable(_) | Self::Unhandled(_) => "unrecoverable",
             Self::ReplaceConflict(_) => "replace_conflict",
             Self::EnvironmentDestroyed(_) => "environment_destroyed",
+            Self::SessionClosed(_) => "session_closed",
+            Self::SessionCapReached(_) => "session_cap_reached",
+            Self::SessionFaulted(_) => "session_faulted",
+            Self::CloseInCall(_) => "close_in_call",
             Self::Unknown(_) => "unknown",
             Self::Ffi(_) => "ffi",
             Self::Json(_) => "json",
@@ -1601,7 +1700,7 @@ impl SzError {
     pub fn severity(&self) -> &'static str {
         match self {
             Self::License(_) | Self::Unrecoverable(_) | Self::Unhandled(_) => "critical",
-            Self::Database(_) | Self::NotInitialized(_) => "high",
+            Self::Database(_) | Self::NotInitialized(_) | Self::SessionFaulted(_) => "high",
             Self::DatabaseConnectionLost(_)
             | Self::DatabaseTransient(_)
             | Self::Configuration(_) => "medium",
@@ -1635,62 +1734,25 @@ impl SzError {
         crate::error_category_bridge::map_error_code(error_code, ctx)
     }
 
-    /// Builds the error a native code maps to, with a caller-supplied message.
-    ///
-    /// Used to replay a stored native failure (for example a failed subsystem
-    /// `*_init`) to later callers: the code, component and error category are
-    /// the same as the original's, without re-reading the native last exception.
-    pub(crate) fn from_native_code<S: Into<String>>(
-        message: S,
-        error_code: i64,
-        component: SzComponent,
-    ) -> Self {
-        let ctx = ErrorContext::with_code(message, error_code, component);
-        crate::error_category_bridge::map_error_code(error_code, ctx)
-    }
-
-    /// Gets the last exception message from the specified component
-    fn get_last_exception_message(component: SzComponent, error_code: i64) -> String {
-        use crate::ffi;
+    /// The text of this thread's last exception. v5 reports every failure, whatever the
+    /// component, through ONE thread-local last exception (`SzEnvironment_getLastException`).
+    fn get_last_exception_message(_component: SzComponent, error_code: i64) -> String {
         use libc::c_char;
 
         const BUFFER_SIZE: usize = 4096;
         let mut buffer = vec![0 as c_char; BUFFER_SIZE];
-
-        let result = unsafe {
-            match component {
-                SzComponent::Engine => {
-                    ffi::Sz_getLastException(buffer.as_mut_ptr() as *mut c_char, BUFFER_SIZE)
-                }
-                SzComponent::Config => {
-                    ffi::SzConfig_getLastException(buffer.as_mut_ptr() as *mut c_char, BUFFER_SIZE)
-                }
-                SzComponent::ConfigMgr => ffi::SzConfigMgr_getLastException(
-                    buffer.as_mut_ptr() as *mut c_char,
-                    BUFFER_SIZE,
-                ),
-                SzComponent::Diagnostic => ffi::SzDiagnostic_getLastException(
-                    buffer.as_mut_ptr() as *mut c_char,
-                    BUFFER_SIZE,
-                ),
-                SzComponent::Product => {
-                    ffi::SzProduct_getLastException(buffer.as_mut_ptr() as *mut c_char, BUFFER_SIZE)
-                }
+        // SAFETY: the buffer is writable for BUFFER_SIZE bytes; native NUL-terminates.
+        let copied =
+            unsafe { crate::ffi::SzEnvironment_getLastException(buffer.as_mut_ptr(), BUFFER_SIZE) };
+        if copied > 0 {
+            // SAFETY: native wrote a NUL-terminated string into the buffer.
+            if let Ok(message) = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_str()
+                && !message.is_empty()
+            {
+                return message.to_string();
             }
-        };
-
-        if result > 0 {
-            // Successfully got exception message
-            unsafe {
-                match CStr::from_ptr(buffer.as_ptr()).to_str() {
-                    Ok(message) if !message.is_empty() => message.to_string(),
-                    _ => format!("Native error (code: {error_code})"),
-                }
-            }
-        } else {
-            // Failed to get exception message, use generic message
-            format!("Native error (code: {error_code})")
         }
+        format!("Native error (code: {error_code})")
     }
 
     /// Creates an error from getLastExceptionCode() (legacy method for compatibility)
@@ -1790,6 +1852,10 @@ impl SzError {
             | Self::Unhandled(ctx)
             | Self::UnknownDataSource(ctx)
             | Self::EnvironmentDestroyed(ctx)
+            | Self::SessionClosed(ctx)
+            | Self::SessionCapReached(ctx)
+            | Self::SessionFaulted(ctx)
+            | Self::CloseInCall(ctx)
             | Self::Ffi(ctx) => {
                 ctx.source = Some(Box::new(source));
             }

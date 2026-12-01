@@ -1,0 +1,31 @@
+{
+  "comment": "Test data for tests/sz_session_test.rs and tests/sz_session_lifecycle_test.rs (v5 sessions). The records are the first 100 of G2's testdata/sztools-smoke/customers.jsonl, as G2's CApiSessions.TwoSessionsEndToEnd loads.",
+  "records_file": "session_customers.jsonl",
+  "record_count": 100,
+  "data_source": "CUSTOMERS",
+  "extra_data_source": "WATCHLIST",
+  "extra_record": {
+    "DATA_SOURCE": "WATCHLIST",
+    "RECORD_ID": "1006",
+    "RECORD_TYPE": "PERSON",
+    "PRIMARY_NAME_LAST": "Smith Sr",
+    "PRIMARY_NAME_FIRST": "Robert",
+    "PRIMARY_NAME_MIDDLE": "E",
+    "DATE_OF_BIRTH": "3/31/1954",
+    "DRIVERS_LICENSE_NUMBER": "112233",
+    "DRIVERS_LICENSE_STATE": "NV"
+  },
+  "probe_record": {
+    "NAME_FULL": "Session Probe"
+  },
+  "probe_data_source": "TEST",
+  "probe_record_id": "1",
+  "mismatched_metaphone_version": 2,
+  "snapshot_file": "metaphone_mismatch.snapshot.jsonl",
+  "mismatched_runtime_setting": {
+    "group": "PIPELINE",
+    "key": "MAX_CONCURRENT_SESSIONS",
+    "value": "15"
+  },
+  "log_probe_level": "DEBUG"
+}

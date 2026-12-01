@@ -86,7 +86,7 @@ fn emit_error(marker: &str) {
     let path = unopenable_path(marker);
     let path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
     let file = i32::try_from(sz_rust_sdk_ffi::logging::SzLogOutputType_SZ_LOG_OUTPUT_FILE).unwrap();
-    // SAFETY: a NUL-terminated path that outlives the call; 4.5.0 returns void.
+    // SAFETY: a NUL-terminated path that outlives the call.
     unsafe { sz_rust_sdk_ffi::logging::SzLogging_setDefaultOutput(file, path.as_ptr()) };
 }
 
@@ -271,7 +271,7 @@ fn test_default_getters_are_stubbed() {
 
 #[test]
 #[serial]
-fn test_record_timestamp_and_thread_id_are_none() {
+fn test_record_timestamp_and_thread_id_are_set() {
     let _reset = Reset::quiet();
     let logging = logging();
     let (tx, rx) = mpsc::channel();
@@ -280,9 +280,24 @@ fn test_record_timestamp_and_thread_id_are_none() {
             let _ = tx.send((r.timestamp(), r.timestamp_ns(), r.thread_id()));
         })
         .unwrap();
+    let before = SystemTime::now();
     emit_error("record-fields");
+    let after = SystemTime::now();
     drop(registration);
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (None, None, None));
+    // v5 stamps every record with its wall-clock time and the emitting OS thread.
+    let (timestamp, timestamp_ns, thread_id) = rx.recv_timeout(WAIT).unwrap();
+    let timestamp = timestamp.expect("v5 records carry a timestamp");
+    let slack = Duration::from_secs(1);
+    assert!(
+        timestamp + slack >= before && timestamp <= after + slack,
+        "timestamp {timestamp:?} is outside the emit window"
+    );
+    let since_epoch = timestamp.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(timestamp_ns, i64::try_from(since_epoch.as_nanos()).ok());
+    assert!(
+        thread_id.is_some_and(|id| id != 0),
+        "v5 records carry the thread ID"
+    );
 }
 
 #[test]
@@ -704,7 +719,6 @@ fn test_capture_thread_logs() {
 
 #[test]
 #[serial]
-#[ignore = "drops while 8 threads log: needs the GDEV-4960 native fix (Senzing >= 4.5.1/4.6.0)"]
 fn test_drop_from_another_thread_while_delivering() {
     let _reset = Reset::quiet();
     let logging: Arc<dyn SzLogging> = Arc::from(logging());
@@ -752,7 +766,6 @@ fn test_drop_from_another_thread_while_delivering() {
 
 #[test]
 #[serial]
-#[ignore = "record time and UTC JSONL need Senzing >= 4.5.1/4.6.0 (SzLogRecord, GDEV-4960)"]
 fn test_record_timestamp_is_utc_now_and_matches_jsonl() {
     let _reset = Reset::quiet();
     let logging = logging();
@@ -794,7 +807,8 @@ fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
     })?;
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-engine-test")?;
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-logging-engine-test")?;
+    let engine = session.get_engine()?;
     engine.add_record(
         "TEST",
         "LOGGING_1",
@@ -831,7 +845,8 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     })?;
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-concurrent-test")?;
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-logging-concurrent-test")?;
+    let engine = session.get_engine()?;
     thread::scope(|s| {
         for t in 0..THREADS {
             let engine = &engine;

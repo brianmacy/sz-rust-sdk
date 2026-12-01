@@ -24,12 +24,16 @@ fn main() -> SzResult<()> {
         println!("[{}] {}", record.level(), record);
     })?;
 
-    // Step 4: Use the engine; its initialization and work are logged to the callback
-    let engine = env.get_engine()?;
+    // Step 4: Open a session and use its engine; the session open and the work are logged
+    let session =
+        sz_rust_sdk::helpers::ExampleEnvironment::open_session(&env, "log_callback_example")?;
+    let engine = session.get_engine()?;
     engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
 
-    // Step 5: Destroy the environment, then drop the registration (unregisters the callback)
+    // Step 5: Destroy the environment (closes the session), then drop the registration
+    // (unregisters the callback)
     drop(engine);
+    drop(session);
     env.destroy()?;
     drop(registration);
 

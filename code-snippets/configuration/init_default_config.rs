@@ -21,9 +21,10 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment
     let environment = ExampleEnvironment::initialize(instance_name)?;
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     // Get configuration manager to manage default configuration
-    let config_manager = environment.get_config_manager()?;
+    let config_manager = session.get_config_manager()?;
 
     // Step 1: Check current default configuration (if any)
     println!("1. Checking for existing default configuration...");
@@ -36,7 +37,7 @@ fn main() -> SzResult<()> {
 
     // Step 2: Create a basic default configuration
     println!("2. Creating new default configuration...");
-    let config = config_manager.create_config()?;
+    let config = environment.create_config()?;
     let config_json = config.export()?;
     println!("   Configuration created ({} bytes)", config_json.len());
 
@@ -57,7 +58,7 @@ fn main() -> SzResult<()> {
 
     // Step 5: Reinitialize environment with new default configuration
     println!("5. Reinitializing environment with new default...");
-    environment.reinitialize(new_default_id)?;
+    session.reinitialize(new_default_id)?;
     println!("✅ Environment reinitialized with new default configuration");
 
     println!("\n✅ Default configuration successfully initialized!");

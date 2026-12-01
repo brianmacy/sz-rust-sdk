@@ -103,9 +103,10 @@ fn print_resolution_info(record_id: &str, data_source: &str, info_json: &str) ->
 fn main() -> SzResult<()> {
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("sz-rust-sdk-load-with-info")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-load-with-info")?;
 
     // Get the engine from the environment
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let engine = session.get_engine()?;
 
     println!("Loading records with detailed resolution information...\n");
 

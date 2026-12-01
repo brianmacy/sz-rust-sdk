@@ -144,8 +144,9 @@ Examples show proper error handling:
 use sz_rust_sdk::prelude::*;
 
 fn example() -> SzResult<()> {
-    let env = SzEnvironmentCore::new("example", &settings, false)?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let env = ExampleEnvironment::initialize("example")?;
+    let session = ExampleEnvironment::open_session(&env, "example")?;
+    let engine = session.get_engine()?;
 
     match engine.add_record("DS", "ID", "{}", None) {
         Ok(result) => println!("Success: {}", result),
@@ -265,17 +266,23 @@ These examples can be integrated into larger applications:
 use sz_rust_sdk::prelude::*;
 
 pub struct MyApplication {
-    env: SzEnvironmentCore,
+    env: std::sync::Arc<SzEnvironmentCore>,
+    session: SzSessionCore,
 }
 
 impl MyApplication {
-    pub fn new(settings: &str) -> SzResult<Self> {
-        let env = SzEnvironmentCore::new("my-app", settings, false)?;
-        Ok(Self { env })
+    pub fn new(runtime_settings: &str, repository_settings: &str) -> SzResult<Self> {
+        let env = SzEnvironmentCore::get_instance("my-app", runtime_settings, false)?;
+        let session = env
+            .session_builder()
+            .name("customers")
+            .settings(repository_settings)
+            .open()?;
+        Ok(Self { env, session })
     }
 
     pub fn load_customer(&mut self, customer_data: &str) -> SzResult<String> {
-        let engine = ExampleEnvironment::get_engine_with_setup(&self.env)?;
+        let engine = self.session.get_engine()?;
         engine.add_record("CUSTOMERS", "ID", customer_data, None)
     }
 }

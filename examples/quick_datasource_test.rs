@@ -4,8 +4,9 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     // Initialize environment
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("quick-datasource-test")?);
-    let _engine = env.get_engine()?;
-    let config_mgr = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "quick-datasource-test")?;
+    let _engine = session.get_engine()?;
+    let config_mgr = session.get_config_manager()?;
 
     // Get current config
     let config_id = config_mgr.get_default_config_id()?;

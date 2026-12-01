@@ -17,16 +17,20 @@ fn main() -> SzResult<()> {
     // Initialize Senzing environment using the helper
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("simple-working-demo")?);
     println!("✅ Environment initialized successfully!");
-    demonstrate_working_features(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "simple-working-demo")?;
+    demonstrate_working_features(&env, &session)?;
 
     Ok(())
 }
 
-fn demonstrate_working_features(env: &Arc<SzEnvironmentCore>) -> SzResult<()> {
+fn demonstrate_working_features(
+    env: &Arc<SzEnvironmentCore>,
+    session: &SzSessionCore,
+) -> SzResult<()> {
     println!("\nTesting SDK components...");
 
     // Test engine operations
-    match env.get_engine() {
+    match session.get_engine() {
         Ok(engine) => {
             println!("✅ Engine component available");
 

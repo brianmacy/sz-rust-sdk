@@ -21,7 +21,7 @@
         "code": "SENZ0010",
         "class": "SzRetryTimeoutExceededError",
         "name": "EAS_ERR_RETRY_TIMEOUT",
-        "comment": "Retry timeout exceeded resolved entity locklist [{0}] observed entity locklist [{1}] (WORK_RETRY_TIMEOUT={2}s)"
+        "comment": "Retry timeout exceeded {0} (WORK_RETRY_TIMEOUT={1}s)"
     },
     "14": {
         "code": "SENZ0014",
@@ -604,6 +604,12 @@
         "class": "SzDatabaseError",
         "name": "EAS_ERR_DATABASE_STATEMENT_TIMEOUT",
         "comment": "Database Statement Timeout '{0}'"
+    },
+    "1023": {
+        "code": "SENZ1023",
+        "class": "SzBadInputError",
+        "name": "EAS_ERR_DATASTORE_VALUE_TOO_LARGE",
+        "comment": "Value too large for datastore column '{0}'"
     },
     "2001": {
         "code": "SENZ2001",
@@ -1883,6 +1889,12 @@
         "name": "EAS_ERR_DB_TABLE_IS_NOT_SHARDABLE",
         "comment": "Table [{0}] may not be assigned to a cluster; it must reside in the default datastore"
     },
+    "7249": {
+        "code": "SENZ7249",
+        "class": "SzError",
+        "name": "EAS_ERR_DATASTORE_OPERATION_CONTRACT",
+        "comment": "Data store operation contract violated in [{0}]: {1}"
+    },
     "7303": {
         "code": "SENZ7303",
         "class": "SzBadInputError",
@@ -1942,6 +1954,12 @@
         "class": "SzError",
         "name": "EAS_ERR_OBS_ENT_SWAP_WITHOUT_OKEY",
         "comment": "Observed entity [{0}] has no RES_ENT_OKEY row and cannot be the old side of an identity swap."
+    },
+    "7514": {
+        "code": "SENZ7514",
+        "class": "SzError",
+        "name": "EAS_ERR_OBS_ENT_HOME_WOULD_BE_DELETED",
+        "comment": "Observed entity(s) [{0}] keep a membership at a resolved entity this flush would delete.  Aborting and retrying the operation."
     },
     "8000": {
         "code": "SENZ8000",
@@ -2800,5 +2818,179 @@
         "class": "SzError",
         "name": "EAS_ERR_ADDRESS_INTERPRETER_INIT_FAILED",
         "comment": "AddressInterpreter initialization failed: {0}"
+    },
+    "9808": {
+        "code": "SENZ9808",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_INBOUND_NOT_BOUND",
+        "comment": "ER session inbound entity is not bound - the session creator must call adoptOwnedInbound() before the session is used"
+    },
+    "9809": {
+        "code": "SENZ9809",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_CANDIDATES_NOT_BOUND",
+        "comment": "ER session candidate list is not bound - the session creator must call adoptOwnedCandidateList() before the session is used"
+    },
+    "9810": {
+        "code": "SENZ9810",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_SETTINGS_WRONG_TIER",
+        "comment": "Settings group [{0}] does not belong in {1} settings"
+    },
+    "9811": {
+        "code": "SENZ9811",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_SETTINGS_GROUP_REFUSED",
+        "comment": "Settings group [{0}] is not supported in any settings tier"
+    },
+    "9812": {
+        "code": "SENZ9812",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_SETTINGS_CLUSTER_NAME_COLLISION",
+        "comment": "Cluster name [{0}] collides with a reserved settings group name"
+    },
+    "9813": {
+        "code": "SENZ9813",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_SETTINGS_VALUE_OUT_OF_RANGE",
+        "comment": "Setting [{0}] value [{1}] is not an integer in the range {2}-{3}"
+    },
+    "9814": {
+        "code": "SENZ9814",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_RUNTIME_SETTINGS_MISMATCH",
+        "comment": "Runtime settings differ from the runtime settings this process was first initialized with (fingerprint [{0}], requested [{1}]); runtime settings are fixed for the life of the process"
+    },
+    "9815": {
+        "code": "SENZ9815",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_SETTINGS_KEY_MOVED",
+        "comment": "Setting [{0}] has moved to [{1}]"
+    },
+    "9816": {
+        "code": "SENZ9816",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_METAPHONE_MISMATCH",
+        "comment": "Configuration metaphone version [{1}] differs from the metaphone version this process recorded [{0}]; the metaphone version is fixed for the life of the process"
+    },
+    "9817": {
+        "code": "SENZ9817",
+        "class": "SzConfigurationError",
+        "name": "EAS_ERR_CROSS_SCRIPT_KEY_POLICY_MISMATCH",
+        "comment": "Configuration cross-script key policy [{1}] differs from the cross-script key policy this process recorded [{0}]; the cross-script key policy is fixed for the life of the process"
+    },
+    "9818": {
+        "code": "SENZ9818",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_CLOSED",
+        "comment": "The session is closed, closing, or its handle is not valid"
+    },
+    "9819": {
+        "code": "SENZ9819",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_CAP_REACHED",
+        "comment": "Too many sessions: {0} sessions are already open (PIPELINE.MAX_CONCURRENT_SESSIONS)"
+    },
+    "9820": {
+        "code": "SENZ9820",
+        "class": "SzError",
+        "name": "SZ_ERR_CLOSE_IN_CALL",
+        "comment": "A session cannot be closed from inside a call on that session; it closes when the outermost call returns"
+    },
+    "9821": {
+        "code": "SENZ9821",
+        "class": "SzError",
+        "name": "SZ_ERR_NESTED_SESSION_CALL",
+        "comment": "A call on one session cannot be made from inside a call on another session"
+    },
+    "9822": {
+        "code": "SENZ9822",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_REENTRY_DURING_BIND",
+        "comment": "A call on a session cannot be made while this thread is still binding to that session (for example from a callback during its datastore connect)"
+    },
+    "9823": {
+        "code": "SENZ9823",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_NAME_IN_USE",
+        "comment": "A session named [{0}] is already open; session names are unique among open sessions"
+    },
+    "9824": {
+        "code": "SENZ9824",
+        "class": "SzError",
+        "name": "EAS_ERR_SESSION_FAULTED",
+        "comment": "The session is faulted and refuses every call until it is closed: {0}"
+    },
+    "9825": {
+        "code": "SENZ9825",
+        "class": "SzError",
+        "name": "SZ_ERR_REPOSITORY_ID_MISMATCH",
+        "comment": "Session [{0}] holds repository [{1}]; repository ID [{2}] {3}"
+    },
+    "9826": {
+        "code": "SENZ9826",
+        "class": "SzError",
+        "name": "SZ_ERR_REPOSITORY_ALREADY_OPEN",
+        "comment": "This repository is already open in this process as session [{0}]; a repository can be open in only one session per process"
+    },
+    "9827": {
+        "code": "SENZ9827",
+        "class": "SzError",
+        "name": "SZ_ERR_EXPORT_CAP_REACHED",
+        "comment": "Too many open exports: {0} exports are already open on this session (PIPELINE.MAX_OPEN_EXPORTS); close one first"
+    },
+    "9828": {
+        "code": "SENZ9828",
+        "class": "SzError",
+        "name": "SZ_ERR_INVALID_EXPORT",
+        "comment": "Export [{0}] is not open on this session: it was closed, its session was closed, or it belongs to another session"
+    },
+    "9829": {
+        "code": "SENZ9829",
+        "class": "SzError",
+        "name": "SZ_ERR_CONFIG_CAP_REACHED",
+        "comment": "Too many open configs: {0} configs are already open in this process (PIPELINE.MAX_OPEN_CONFIGS); close one first"
+    },
+    "9830": {
+        "code": "SENZ9830",
+        "class": "SzError",
+        "name": "SZ_ERR_INVALID_CONFIG",
+        "comment": "Config [{0}] is not open: {1}"
+    },
+    "9831": {
+        "code": "SENZ9831",
+        "class": "SzError",
+        "name": "SZ_ERR_ENVIRONMENT_ALREADY_INITIALIZED",
+        "comment": "The environment is already initialized in this process; destroy it before initializing it again"
+    },
+    "9832": {
+        "code": "SENZ9832",
+        "class": "SzError",
+        "name": "SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE",
+        "comment": "The environment destroy did not finish: a session or an environment call was still in flight at its deadline; call destroy again"
+    },
+    "9833": {
+        "code": "SENZ9833",
+        "class": "SzError",
+        "name": "SZ_ERR_CLOSE_TIMED_OUT",
+        "comment": "The session close timed out after {0} ms with a call still in flight; the session is faulted and keeps its slot until a later close completes"
+    },
+    "9834": {
+        "code": "SENZ9834",
+        "class": "SzError",
+        "name": "SZ_ERR_SESSIONS_OPEN",
+        "comment": "{0} is refused while a session is open in this process: it could change a repository an open session owns"
+    },
+    "9835": {
+        "code": "SENZ9835",
+        "class": "SzError",
+        "name": "SZ_ERR_LOADER_LIMITS_UNBOUND",
+        "comment": "Loader limits were reached outside a session call while a session is open (no session bound to this thread)"
+    },
+    "9836": {
+        "code": "SENZ9836",
+        "class": "SzConfigurationError",
+        "name": "SZ_ERR_SESSION_NO_CONFIG",
+        "comment": "Session [{0}] has no active config: its repository had no registered config when it opened. Register a config and make it the default, then reinitialize or reopen the session"
     }
 }

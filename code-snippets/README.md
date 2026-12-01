@@ -61,9 +61,10 @@ use serde_json::json;
 fn main() -> SzResult<()> {
     // Step 1: Get environment
     let env = get_environment()?;
+    let session = sz_rust_sdk::helpers::ExampleEnvironment::open_session(&env, "example_name")?;
 
-    // Step 2: Get SDK interface
-    let engine = env.get_engine()?;
+    // Step 2: Get SDK interface (from the session: one per repository)
+    let engine = session.get_engine()?;
 
     // Step 3: Demonstrate SDK operation
     // method_name(parameters) - clear signature documentation

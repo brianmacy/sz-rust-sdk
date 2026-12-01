@@ -60,14 +60,20 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Starting repository purge...");
 
     // Get the diagnostic hub to perform the purge
-    let diagnostic = environment.get_diagnostic()?;
+    let diagnostic = session.get_diagnostic()?;
+
+    // Name the repository to purge: a purge of any other repository is refused
+    let info: serde_json::Value = serde_json::from_str(&diagnostic.get_repository_info()?)?;
+    let repository_id = info["repositoryId"].as_str().unwrap_or_default();
+    println!("Purging repository {repository_id}");
 
     // Perform the purge operation
-    diagnostic.purge_repository()?;
+    diagnostic.purge_repository(repository_id)?;
 
     println!("✅ Repository purge completed successfully!");
     println!("All data has been removed from the Senzing datastore.");

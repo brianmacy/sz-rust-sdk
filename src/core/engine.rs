@@ -1,35 +1,89 @@
-//! Core implementation of SzEngine trait
+//! Core implementation of SzEngine trait over the v5 session-handle C API (`libSzEngine.h`).
 
+use super::session::SessionRef;
 use crate::{
-    error::{SzError, SzResult},
-    ffi_call,
+    error::{SzComponent, SzError, SzResult},
+    ffi::helpers::str_to_c_string,
     flags::SzFlags,
-    process_engine_result,
     traits::SzEngine,
     types::*,
 };
 use std::collections::HashSet;
+use std::ffi::{CString, c_char};
 
-/// Core implementation of the SzEngine trait
-pub struct SzEngineCore;
+const ENGINE: SzComponent = SzComponent::Engine;
+
+/// Core implementation of the SzEngine trait.
+///
+/// Holds only its session's handle and name: it never keeps the session alive. Once the session
+/// is closed, every call returns [`SzError::SessionClosed`].
+pub struct SzEngineCore {
+    session: SessionRef,
+}
 
 impl SzEngineCore {
-    pub fn new() -> SzResult<Self> {
-        Ok(Self)
+    pub(crate) fn new(session: SessionRef) -> Self {
+        Self { session }
     }
+
+    fn h(&self) -> u64 {
+        self.session.handle
+    }
+
+    fn string(&self, result: crate::ffi::SzStringResult) -> SzResult<JsonString> {
+        self.session.string(result, ENGINE)
+    }
+}
+
+/// An optional JSON argument as an optional C string (null when absent).
+fn optional_json(json: Option<String>) -> SzResult<Option<CString>> {
+    json.as_deref().map(str_to_c_string).transpose()
+}
+
+fn ptr_or_null(value: &Option<CString>) -> *const c_char {
+    value.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())
+}
+
+fn entity_list_json<'a>(ids: impl IntoIterator<Item = &'a EntityId>) -> String {
+    let entities: Vec<_> = ids
+        .into_iter()
+        .map(|id| serde_json::json!({ "ENTITY_ID": id }))
+        .collect();
+    serde_json::json!({ "ENTITIES": entities }).to_string()
+}
+
+fn record_list_json<'a>(keys: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let records: Vec<_> = keys
+        .into_iter()
+        .map(|(ds, rid)| serde_json::json!({ "DATA_SOURCE": ds, "RECORD_ID": rid }))
+        .collect();
+    serde_json::json!({ "RECORDS": records }).to_string()
+}
+
+fn data_sources_json(codes: &HashSet<String>) -> String {
+    let mut codes: Vec<&String> = codes.iter().collect();
+    codes.sort();
+    serde_json::json!({ "DATA_SOURCES": codes }).to_string()
+}
+
+fn bits(flags: Option<SzFlags>, default: SzFlags) -> i64 {
+    flags.unwrap_or(default).bits() as i64
 }
 
 impl SzEngine for SzEngineCore {
     fn prime_engine(&self) -> SzResult<()> {
-        ffi_call!(crate::ffi::Sz_primeEngine());
-        Ok(())
+        // SAFETY: plain value call.
+        let return_code = unsafe { crate::ffi::SzEngine_primeEngine(self.h()) };
+        self.session.check(return_code, ENGINE)
     }
 
     fn get_stats(&self) -> SzResult<JsonString> {
-        let result = unsafe { crate::ffi::Sz_stats_helper() };
-        process_engine_result!(result)
+        // SAFETY: plain value call.
+        self.string(unsafe { crate::ffi::SzEngine_getStats(self.h()) })
     }
 
+    /// Without [`SzFlags::WITH_INFO`] native builds no info document and the result is
+    /// [`SZ_NO_INFO`].
     fn add_record(
         &self,
         data_source_code: &str,
@@ -37,35 +91,20 @@ impl SzEngine for SzEngineCore {
         record_definition: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source_c = crate::ffi::helpers::str_to_c_string(data_source_code)?;
-        let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-        let record_def_c = crate::ffi::helpers::str_to_c_string(record_definition)?;
-        let flags = flags.unwrap_or(SzFlags::ADD_RECORD_DEFAULT_FLAGS);
-
-        // Only compute (and return) the info document when the caller opts in
-        // via WITH_INFO, mirroring the Python/C# SDKs. Otherwise use the
-        // cheaper non-info entry point and return SZ_NO_INFO.
-        if flags.contains(SzFlags::WITH_INFO) {
-            let result = unsafe {
-                crate::ffi::Sz_addRecordWithInfo_helper(
-                    data_source_c.as_ptr(),
-                    record_id_c.as_ptr(),
-                    record_def_c.as_ptr(),
-                    flags.bits() as i64,
-                )
-            };
-            process_engine_result!(result)
-        } else {
-            let return_code = unsafe {
-                crate::ffi::Sz_addRecord(
-                    data_source_c.as_ptr(),
-                    record_id_c.as_ptr(),
-                    record_def_c.as_ptr(),
-                )
-            };
-            crate::ffi::helpers::check_return_code(return_code)?;
-            Ok(SZ_NO_INFO.to_string())
-        }
+        let data_source = str_to_c_string(data_source_code)?;
+        let record = str_to_c_string(record_id)?;
+        let definition = str_to_c_string(record_definition)?;
+        let flags = bits(flags, SzFlags::ADD_RECORD_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_addRecord(
+                self.h(),
+                data_source.as_ptr(),
+                record.as_ptr(),
+                definition.as_ptr(),
+                flags,
+            )
+        })
     }
 
     fn get_record_preview(
@@ -73,13 +112,12 @@ impl SzEngine for SzEngineCore {
         record_definition: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let record_def_c = crate::ffi::helpers::str_to_c_string(record_definition)?;
-        let flags_bits = flags.unwrap_or(SzFlags::RECORD_DEFAULT_FLAGS).bits() as i64;
-
-        let result =
-            unsafe { crate::ffi::Sz_getRecordPreview_helper(record_def_c.as_ptr(), flags_bits) };
-
-        process_engine_result!(result)
+        let definition = str_to_c_string(record_definition)?;
+        let flags = bits(flags, SzFlags::RECORD_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated string alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_getRecordPreview(self.h(), definition.as_ptr(), flags)
+        })
     }
 
     fn delete_record(
@@ -88,26 +126,18 @@ impl SzEngine for SzEngineCore {
         record_id: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source_c = crate::ffi::helpers::str_to_c_string(data_source_code)?;
-        let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-        let flags = flags.unwrap_or(SzFlags::DELETE_RECORD_DEFAULT_FLAGS);
-
-        if flags.contains(SzFlags::WITH_INFO) {
-            let result = unsafe {
-                crate::ffi::Sz_deleteRecordWithInfo_helper(
-                    data_source_c.as_ptr(),
-                    record_id_c.as_ptr(),
-                    flags.bits() as i64,
-                )
-            };
-            process_engine_result!(result)
-        } else {
-            let return_code = unsafe {
-                crate::ffi::Sz_deleteRecord(data_source_c.as_ptr(), record_id_c.as_ptr())
-            };
-            crate::ffi::helpers::check_return_code(return_code)?;
-            Ok(SZ_NO_INFO.to_string())
-        }
+        let data_source = str_to_c_string(data_source_code)?;
+        let record = str_to_c_string(record_id)?;
+        let flags = bits(flags, SzFlags::DELETE_RECORD_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_deleteRecord(
+                self.h(),
+                data_source.as_ptr(),
+                record.as_ptr(),
+                flags,
+            )
+        })
     }
 
     fn reevaluate_record(
@@ -116,30 +146,18 @@ impl SzEngine for SzEngineCore {
         record_id: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source_c = crate::ffi::helpers::str_to_c_string(data_source_code)?;
-        let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-        let flags = flags.unwrap_or(SzFlags::REEVALUATE_RECORD_DEFAULT_FLAGS);
-
-        if flags.contains(SzFlags::WITH_INFO) {
-            let result = unsafe {
-                crate::ffi::Sz_reevaluateRecordWithInfo_helper(
-                    data_source_c.as_ptr(),
-                    record_id_c.as_ptr(),
-                    flags.bits() as i64,
-                )
-            };
-            process_engine_result!(result)
-        } else {
-            let return_code = unsafe {
-                crate::ffi::Sz_reevaluateRecord(
-                    data_source_c.as_ptr(),
-                    record_id_c.as_ptr(),
-                    flags.bits() as i64,
-                )
-            };
-            crate::ffi::helpers::check_return_code(return_code)?;
-            Ok(SZ_NO_INFO.to_string())
-        }
+        let data_source = str_to_c_string(data_source_code)?;
+        let record = str_to_c_string(record_id)?;
+        let flags = bits(flags, SzFlags::REEVALUATE_RECORD_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_reevaluateRecord(
+                self.h(),
+                data_source.as_ptr(),
+                record.as_ptr(),
+                flags,
+            )
+        })
     }
 
     fn reevaluate_entity(
@@ -147,19 +165,9 @@ impl SzEngine for SzEngineCore {
         entity_id: EntityId,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let flags = flags.unwrap_or(SzFlags::REEVALUATE_ENTITY_DEFAULT_FLAGS);
-
-        if flags.contains(SzFlags::WITH_INFO) {
-            let result = unsafe {
-                crate::ffi::Sz_reevaluateEntityWithInfo_helper(entity_id, flags.bits() as i64)
-            };
-            process_engine_result!(result)
-        } else {
-            let return_code =
-                unsafe { crate::ffi::Sz_reevaluateEntity(entity_id, flags.bits() as i64) };
-            crate::ffi::helpers::check_return_code(return_code)?;
-            Ok(SZ_NO_INFO.to_string())
-        }
+        let flags = bits(flags, SzFlags::REEVALUATE_ENTITY_DEFAULT_FLAGS);
+        // SAFETY: plain value call.
+        self.string(unsafe { crate::ffi::SzEngine_reevaluateEntity(self.h(), entity_id, flags) })
     }
 
     fn search_by_attributes(
@@ -168,28 +176,18 @@ impl SzEngine for SzEngineCore {
         search_profile: Option<&str>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let attributes_c = crate::ffi::helpers::str_to_c_string(attributes)?;
-        let flags_bits = flags
-            .unwrap_or(SzFlags::SEARCH_BY_ATTRIBUTES_DEFAULT_FLAGS)
-            .bits() as i64;
-
-        // V2 and V3 have different result types, so handle separately
-        if let Some(profile) = search_profile {
-            let search_profile_c = crate::ffi::helpers::str_to_c_string(profile)?;
-            let result = unsafe {
-                crate::ffi::Sz_searchByAttributes_V3_helper(
-                    attributes_c.as_ptr(),
-                    search_profile_c.as_ptr(),
-                    flags_bits,
-                )
-            };
-            process_engine_result!(result)
-        } else {
-            let result = unsafe {
-                crate::ffi::Sz_searchByAttributes_V2_helper(attributes_c.as_ptr(), flags_bits)
-            };
-            process_engine_result!(result)
-        }
+        let attributes = str_to_c_string(attributes)?;
+        let profile = search_profile.map(str_to_c_string).transpose()?;
+        let flags = bits(flags, SzFlags::SEARCH_BY_ATTRIBUTES_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings (or null: the default profile) alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_searchByAttributes(
+                self.h(),
+                attributes.as_ptr(),
+                ptr_or_null(&profile),
+                flags,
+            )
+        })
     }
 
     fn why_search(
@@ -199,51 +197,43 @@ impl SzEngine for SzEngineCore {
         search_profile: Option<&str>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let attributes_c = crate::ffi::helpers::str_to_c_string(attributes)?;
-        let search_profile_c = search_profile
-            .map(crate::ffi::helpers::str_to_c_string)
-            .transpose()?;
-        let search_profile_ptr = search_profile_c
-            .as_ref()
-            .map(|c_str| c_str.as_ptr())
-            .unwrap_or(std::ptr::null());
-        let flags_bits = flags.unwrap_or(SzFlags::WHY_SEARCH_DEFAULT_FLAGS).bits() as i64;
-
-        let result = unsafe {
-            crate::ffi::Sz_whySearch_V2_helper(
-                attributes_c.as_ptr(),
+        let attributes = str_to_c_string(attributes)?;
+        let profile = search_profile.map(str_to_c_string).transpose()?;
+        let flags = bits(flags, SzFlags::WHY_SEARCH_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings (or null: the default profile) alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_whySearch(
+                self.h(),
+                attributes.as_ptr(),
                 entity_id,
-                search_profile_ptr,
-                flags_bits,
+                ptr_or_null(&profile),
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn get_entity(&self, entity_ref: EntityRef, flags: Option<SzFlags>) -> SzResult<JsonString> {
-        let flags_bits = flags.unwrap_or(SzFlags::ENTITY_DEFAULT_FLAGS).bits() as i64;
-
+        let flags = bits(flags, SzFlags::ENTITY_DEFAULT_FLAGS);
         match entity_ref {
-            EntityRef::Id(entity_id) => {
-                let result =
-                    unsafe { crate::ffi::Sz_getEntityByEntityID_V2_helper(entity_id, flags_bits) };
-                process_engine_result!(result)
-            }
+            EntityRef::Id(entity_id) => self.string(unsafe {
+                // SAFETY: plain value call.
+                crate::ffi::SzEngine_getEntityByEntityID(self.h(), entity_id, flags)
+            }),
             EntityRef::Record {
                 data_source,
                 record_id,
             } => {
-                let data_source_c = crate::ffi::helpers::str_to_c_string(data_source)?;
-                let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-                let result = unsafe {
-                    crate::ffi::Sz_getEntityByRecordID_V2_helper(
-                        data_source_c.as_ptr(),
-                        record_id_c.as_ptr(),
-                        flags_bits,
+                let data_source = str_to_c_string(data_source)?;
+                let record = str_to_c_string(record_id)?;
+                // SAFETY: NUL-terminated strings alive for the call.
+                self.string(unsafe {
+                    crate::ffi::SzEngine_getEntityByRecordID(
+                        self.h(),
+                        data_source.as_ptr(),
+                        record.as_ptr(),
+                        flags,
                     )
-                };
-                process_engine_result!(result)
+                })
             }
         }
     }
@@ -254,20 +244,13 @@ impl SzEngine for SzEngineCore {
         record_id: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source_c = crate::ffi::helpers::str_to_c_string(data_source_code)?;
-        let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-        let flags_bits = flags.unwrap_or(SzFlags::RECORD_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result = unsafe {
-            crate::ffi::Sz_getRecord_V2_helper(
-                data_source_c.as_ptr(),
-                record_id_c.as_ptr(),
-                flags_bits,
-            )
-        };
-
-        process_engine_result!(result)
+        let data_source = str_to_c_string(data_source_code)?;
+        let record = str_to_c_string(record_id)?;
+        let flags = bits(flags, SzFlags::RECORD_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_getRecord(self.h(), data_source.as_ptr(), record.as_ptr(), flags)
+        })
     }
 
     fn find_interesting_entities(
@@ -275,31 +258,27 @@ impl SzEngine for SzEngineCore {
         entity_ref: EntityRef,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let flags_bits = flags
-            .unwrap_or(SzFlags::FIND_INTERESTING_ENTITIES_DEFAULT_FLAGS)
-            .bits() as i64;
-
+        let flags = bits(flags, SzFlags::FIND_INTERESTING_ENTITIES_DEFAULT_FLAGS);
         match entity_ref {
-            EntityRef::Id(entity_id) => {
-                let result = unsafe {
-                    crate::ffi::Sz_findInterestingEntitiesByEntityID_helper(entity_id, flags_bits)
-                };
-                process_engine_result!(result)
-            }
+            EntityRef::Id(entity_id) => self.string(unsafe {
+                // SAFETY: plain value call.
+                crate::ffi::SzEngine_findInterestingEntitiesByEntityID(self.h(), entity_id, flags)
+            }),
             EntityRef::Record {
                 data_source,
                 record_id,
             } => {
-                let data_source_c = crate::ffi::helpers::str_to_c_string(data_source)?;
-                let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-                let result = unsafe {
-                    crate::ffi::Sz_findInterestingEntitiesByRecordID_helper(
-                        data_source_c.as_ptr(),
-                        record_id_c.as_ptr(),
-                        flags_bits,
+                let data_source = str_to_c_string(data_source)?;
+                let record = str_to_c_string(record_id)?;
+                // SAFETY: NUL-terminated strings alive for the call.
+                self.string(unsafe {
+                    crate::ffi::SzEngine_findInterestingEntitiesByRecordID(
+                        self.h(),
+                        data_source.as_ptr(),
+                        record.as_ptr(),
+                        flags,
                     )
-                };
-                process_engine_result!(result)
+                })
             }
         }
     }
@@ -309,23 +288,29 @@ impl SzEngine for SzEngineCore {
         start_entity_id: EntityId,
         end_entity_id: EntityId,
         max_degrees: i64,
-        _avoid_entity_ids: Option<&HashSet<EntityId>>,
-        _required_data_sources: Option<&HashSet<String>>,
+        avoid_entity_ids: Option<&HashSet<EntityId>>,
+        required_data_sources: Option<&HashSet<String>>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let flags_bits = flags.unwrap_or(SzFlags::FIND_PATH_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result = unsafe {
-            crate::ffi::Sz_findPathByEntityID_V2_helper(
+        let avoid = optional_json(avoid_entity_ids.map(|ids| {
+            let mut ids: Vec<&EntityId> = ids.iter().collect();
+            ids.sort();
+            entity_list_json(ids)
+        }))?;
+        let required = optional_json(required_data_sources.map(data_sources_json))?;
+        let flags = bits(flags, SzFlags::FIND_PATH_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings (or null) alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_findPathByEntityID(
+                self.h(),
                 start_entity_id,
                 end_entity_id,
                 max_degrees,
-                flags_bits,
+                ptr_or_null(&avoid),
+                ptr_or_null(&required),
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -336,29 +321,32 @@ impl SzEngine for SzEngineCore {
         end_data_source_code: &str,
         end_record_id: &str,
         max_degrees: i64,
-        _avoid_record_keys: Option<&[(&str, &str)]>,
-        _required_data_sources: Option<&HashSet<String>>,
+        avoid_record_keys: Option<&[(&str, &str)]>,
+        required_data_sources: Option<&HashSet<String>>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let flags_bits = flags.unwrap_or(SzFlags::FIND_PATH_DEFAULT_FLAGS).bits() as i64;
-
-        let start_ds_c = crate::ffi::helpers::str_to_c_string(start_data_source_code)?;
-        let start_rid_c = crate::ffi::helpers::str_to_c_string(start_record_id)?;
-        let end_ds_c = crate::ffi::helpers::str_to_c_string(end_data_source_code)?;
-        let end_rid_c = crate::ffi::helpers::str_to_c_string(end_record_id)?;
-
-        let result = unsafe {
-            crate::ffi::Sz_findPathByRecordID_V2_helper(
-                start_ds_c.as_ptr(),
-                start_rid_c.as_ptr(),
-                end_ds_c.as_ptr(),
-                end_rid_c.as_ptr(),
+        let start_ds = str_to_c_string(start_data_source_code)?;
+        let start_id = str_to_c_string(start_record_id)?;
+        let end_ds = str_to_c_string(end_data_source_code)?;
+        let end_id = str_to_c_string(end_record_id)?;
+        let avoid =
+            optional_json(avoid_record_keys.map(|keys| record_list_json(keys.iter().copied())))?;
+        let required = optional_json(required_data_sources.map(data_sources_json))?;
+        let flags = bits(flags, SzFlags::FIND_PATH_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings (or null) alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_findPathByRecordID(
+                self.h(),
+                start_ds.as_ptr(),
+                start_id.as_ptr(),
+                end_ds.as_ptr(),
+                end_id.as_ptr(),
                 max_degrees,
-                flags_bits,
+                ptr_or_null(&avoid),
+                ptr_or_null(&required),
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn find_network_by_entity_id(
@@ -369,30 +357,19 @@ impl SzEngine for SzEngineCore {
         max_entities: i64,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let entity_objects: Vec<serde_json::Value> = entity_list
-            .iter()
-            .map(|&id| serde_json::json!({"ENTITY_ID": id}))
-            .collect();
-
-        let entity_list_json = serde_json::json!({
-            "ENTITIES": entity_objects
-        })
-        .to_string();
-
-        let entity_list_c = crate::ffi::helpers::str_to_c_string(&entity_list_json)?;
-        let flags_bits = flags.unwrap_or(SzFlags::FIND_NETWORK_DEFAULT_FLAGS).bits() as i64;
-
-        let result = unsafe {
-            crate::ffi::Sz_findNetworkByEntityID_V2_helper(
-                entity_list_c.as_ptr(),
+        let entities = str_to_c_string(&entity_list_json(entity_list))?;
+        let flags = bits(flags, SzFlags::FIND_NETWORK_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated string alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_findNetworkByEntityID(
+                self.h(),
+                entities.as_ptr(),
                 max_degrees,
                 build_out_degrees,
                 max_entities,
-                flags_bits,
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn find_network_by_record_id(
@@ -403,30 +380,19 @@ impl SzEngine for SzEngineCore {
         max_entities: i64,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let record_objects: Vec<serde_json::Value> = record_keys
-            .iter()
-            .map(|(ds, rid)| serde_json::json!({"DATA_SOURCE": ds, "RECORD_ID": rid}))
-            .collect();
-
-        let record_list_json = serde_json::json!({
-            "RECORDS": record_objects
-        })
-        .to_string();
-
-        let record_list_c = crate::ffi::helpers::str_to_c_string(&record_list_json)?;
-        let flags_bits = flags.unwrap_or(SzFlags::FIND_NETWORK_DEFAULT_FLAGS).bits() as i64;
-
-        let result = unsafe {
-            crate::ffi::Sz_findNetworkByRecordID_V2_helper(
-                record_list_c.as_ptr(),
+        let records = str_to_c_string(&record_list_json(record_keys.iter().copied()))?;
+        let flags = bits(flags, SzFlags::FIND_NETWORK_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated string alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_findNetworkByRecordID(
+                self.h(),
+                records.as_ptr(),
                 max_degrees,
                 build_out_degrees,
                 max_entities,
-                flags_bits,
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn why_entities(
@@ -435,13 +401,11 @@ impl SzEngine for SzEngineCore {
         entity_id2: EntityId,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let flags_bits = flags.unwrap_or(SzFlags::WHY_ENTITIES_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result =
-            unsafe { crate::ffi::Sz_whyEntities_V2_helper(entity_id1, entity_id2, flags_bits) };
-
-        process_engine_result!(result)
+        let flags = bits(flags, SzFlags::WHY_ENTITIES_DEFAULT_FLAGS);
+        // SAFETY: plain value call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_whyEntities(self.h(), entity_id1, entity_id2, flags)
+        })
     }
 
     fn why_records(
@@ -452,24 +416,22 @@ impl SzEngine for SzEngineCore {
         record_id2: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source1_c = crate::ffi::helpers::str_to_c_string(data_source_code1)?;
-        let record_id1_c = crate::ffi::helpers::str_to_c_string(record_id1)?;
-        let data_source2_c = crate::ffi::helpers::str_to_c_string(data_source_code2)?;
-        let record_id2_c = crate::ffi::helpers::str_to_c_string(record_id2)?;
-        let flags_bits = flags.unwrap_or(SzFlags::WHY_RECORDS_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result = unsafe {
-            crate::ffi::Sz_whyRecords_V2_helper(
-                data_source1_c.as_ptr(),
-                record_id1_c.as_ptr(),
-                data_source2_c.as_ptr(),
-                record_id2_c.as_ptr(),
-                flags_bits,
+        let ds1 = str_to_c_string(data_source_code1)?;
+        let id1 = str_to_c_string(record_id1)?;
+        let ds2 = str_to_c_string(data_source_code2)?;
+        let id2 = str_to_c_string(record_id2)?;
+        let flags = bits(flags, SzFlags::WHY_RECORDS_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_whyRecords(
+                self.h(),
+                ds1.as_ptr(),
+                id1.as_ptr(),
+                ds2.as_ptr(),
+                id2.as_ptr(),
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn why_record_in_entity(
@@ -478,29 +440,24 @@ impl SzEngine for SzEngineCore {
         record_id: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let data_source_c = crate::ffi::helpers::str_to_c_string(data_source_code)?;
-        let record_id_c = crate::ffi::helpers::str_to_c_string(record_id)?;
-        let flags_bits = flags.unwrap_or(SzFlags::WHY_RECORDS_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result = unsafe {
-            crate::ffi::Sz_whyRecordInEntity_V2_helper(
-                data_source_c.as_ptr(),
-                record_id_c.as_ptr(),
-                flags_bits,
+        let data_source = str_to_c_string(data_source_code)?;
+        let record = str_to_c_string(record_id)?;
+        let flags = bits(flags, SzFlags::WHY_RECORDS_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated strings alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_whyRecordInEntity(
+                self.h(),
+                data_source.as_ptr(),
+                record.as_ptr(),
+                flags,
             )
-        };
-
-        process_engine_result!(result)
+        })
     }
 
     fn how_entity(&self, entity_id: EntityId, flags: Option<SzFlags>) -> SzResult<JsonString> {
-        let flags_bits = flags.unwrap_or(SzFlags::HOW_ENTITY_DEFAULT_FLAGS).bits() as i64;
-
-        // Use V2 helper which accepts flags
-        let result = unsafe { crate::ffi::Sz_howEntityByEntityID_V2_helper(entity_id, flags_bits) };
-
-        process_engine_result!(result)
+        let flags = bits(flags, SzFlags::HOW_ENTITY_DEFAULT_FLAGS);
+        // SAFETY: plain value call.
+        self.string(unsafe { crate::ffi::SzEngine_howEntity(self.h(), entity_id, flags) })
     }
 
     fn get_virtual_entity(
@@ -511,32 +468,16 @@ impl SzEngine for SzEngineCore {
         if record_keys.is_empty() {
             return Err(SzError::configuration("No record keys provided"));
         }
-
-        let record_objects: Vec<serde_json::Value> = record_keys
-            .iter()
-            .map(|(data_source, record_id)| {
-                serde_json::json!({
-                    "DATA_SOURCE": data_source,
-                    "RECORD_ID": record_id
-                })
-            })
-            .collect();
-
-        let record_list_json = serde_json::json!({
-            "RECORDS": record_objects
+        let records = str_to_c_string(&record_list_json(
+            record_keys
+                .iter()
+                .map(|(ds, rid)| (ds.as_str(), rid.as_str())),
+        ))?;
+        let flags = bits(flags, SzFlags::VIRTUAL_ENTITY_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated string alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_getVirtualEntity(self.h(), records.as_ptr(), flags)
         })
-        .to_string();
-
-        let record_list_c = crate::ffi::helpers::str_to_c_string(&record_list_json)?;
-        let flags_bits = flags
-            .unwrap_or(SzFlags::VIRTUAL_ENTITY_DEFAULT_FLAGS)
-            .bits() as i64;
-
-        let result = unsafe {
-            crate::ffi::Sz_getVirtualEntityByRecordID_V2_helper(record_list_c.as_ptr(), flags_bits)
-        };
-
-        process_engine_result!(result)
     }
 
     fn process_redo_record(
@@ -544,39 +485,30 @@ impl SzEngine for SzEngineCore {
         redo_record: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let redo_record_c = crate::ffi::helpers::str_to_c_string(redo_record)?;
-        let flags = flags.unwrap_or(SzFlags::REDO_DEFAULT_FLAGS);
-
-        // Neither the info nor the non-info redo entry point accepts flags in
-        // the C API; WITH_INFO only selects which variant is called.
-        if flags.contains(SzFlags::WITH_INFO) {
-            let result =
-                unsafe { crate::ffi::Sz_processRedoRecordWithInfo_helper(redo_record_c.as_ptr()) };
-            process_engine_result!(result)
-        } else {
-            let return_code = unsafe { crate::ffi::Sz_processRedoRecord(redo_record_c.as_ptr()) };
-            crate::ffi::helpers::check_return_code(return_code)?;
-            Ok(SZ_NO_INFO.to_string())
-        }
+        let redo = str_to_c_string(redo_record)?;
+        let flags = bits(flags, SzFlags::REDO_DEFAULT_FLAGS);
+        // SAFETY: NUL-terminated string alive for the call.
+        self.string(unsafe {
+            crate::ffi::SzEngine_processRedoRecord(self.h(), redo.as_ptr(), flags)
+        })
     }
 
     fn get_redo_record(&self) -> SzResult<JsonString> {
-        let result = unsafe { crate::ffi::Sz_getRedoRecord_helper() };
-        process_engine_result!(result)
+        // SAFETY: plain value call.
+        self.string(unsafe { crate::ffi::SzEngine_getRedoRecord(self.h()) })
     }
 
     fn count_redo_records(&self) -> SzResult<i64> {
-        let count = unsafe { crate::ffi::Sz_countRedoRecords() };
-        Ok(count)
+        // SAFETY: plain value call.
+        let result = unsafe { crate::ffi::SzEngine_countRedoRecords(self.h()) };
+        self.session.int(result, ENGINE)
     }
 
     fn export_json_entity_report(&self, flags: Option<SzFlags>) -> SzResult<ExportHandle> {
-        let flags_bits = flags.unwrap_or_default().bits() as i64;
-
-        let result = unsafe { crate::ffi::Sz_exportJSONEntityReport_helper(flags_bits) };
-
-        crate::ffi::helpers::check_return_code(result.returnCode)?;
-        Ok(result.exportHandle as ExportHandle)
+        let flags = flags.unwrap_or_default().bits() as i64;
+        // SAFETY: plain value call.
+        let result = unsafe { crate::ffi::SzEngine_exportJSONEntityReport(self.h(), flags) };
+        self.session.handle_result(result, ENGINE)
     }
 
     fn export_csv_entity_report(
@@ -584,27 +516,24 @@ impl SzEngine for SzEngineCore {
         csv_column_list: &str,
         flags: Option<SzFlags>,
     ) -> SzResult<ExportHandle> {
-        let csv_columns_c = crate::ffi::helpers::str_to_c_string(csv_column_list)?;
-        let flags_bits = flags.unwrap_or_default().bits() as i64;
-
+        let columns = str_to_c_string(csv_column_list)?;
+        let flags = flags.unwrap_or_default().bits() as i64;
+        // SAFETY: NUL-terminated string alive for the call.
         let result = unsafe {
-            crate::ffi::Sz_exportCSVEntityReport_helper(csv_columns_c.as_ptr(), flags_bits)
+            crate::ffi::SzEngine_exportCSVEntityReport(self.h(), columns.as_ptr(), flags)
         };
-
-        crate::ffi::helpers::check_return_code(result.returnCode)?;
-        Ok(result.exportHandle as ExportHandle)
+        self.session.handle_result(result, ENGINE)
     }
 
     fn fetch_next(&self, export_handle: ExportHandle) -> SzResult<JsonString> {
-        let result = unsafe { crate::ffi::Sz_fetchNext_helper(export_handle as usize) };
-
-        process_engine_result!(result)
+        // SAFETY: plain value call; native rejects a foreign, stale or closed export ID.
+        self.string(unsafe { crate::ffi::SzEngine_fetchNext(self.h(), export_handle) })
     }
 
     fn close_export_report(&self, export_handle: ExportHandle) -> SzResult<()> {
-        ffi_call!(crate::ffi::Sz_closeExportReport_helper(
-            export_handle as usize
-        ));
-        Ok(())
+        // SAFETY: plain value call; native rejects a foreign, stale or closed export ID.
+        let return_code =
+            unsafe { crate::ffi::SzEngine_closeExportReport(self.h(), export_handle) };
+        self.session.check(return_code, ENGINE)
     }
 }

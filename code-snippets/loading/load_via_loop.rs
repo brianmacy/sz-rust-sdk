@@ -41,6 +41,7 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!(
         "Loading {} test records using loop pattern...",
@@ -48,7 +49,7 @@ fn main() -> SzResult<()> {
     );
 
     // Get the engine with automatic setup which ensures proper configuration
-    let engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let engine = session.get_engine()?;
 
     // Setup retry file for failed records
     let retry_file_path = format!("{}test_records{}", RETRY_PREFIX, RETRY_SUFFIX);

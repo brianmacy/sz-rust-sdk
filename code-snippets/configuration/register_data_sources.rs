@@ -16,14 +16,18 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     // Step 1: Get a configured Senzing environment
     let env = get_environment()?;
+    let session = sz_rust_sdk::helpers::ExampleEnvironment::open_session(
+        &env,
+        "register_data_sources_example",
+    )?;
 
     // Step 2: Get the configuration manager
-    let config_mgr = env.get_config_manager()?;
+    let config_mgr = session.get_config_manager()?;
 
     println!("Registering data sources in Senzing configuration...");
 
     // Step 3: Create a new configuration
-    let config = config_mgr.create_config()?;
+    let config = env.create_config()?;
     println!("✓ Created new configuration");
 
     // Step 4: Register data sources

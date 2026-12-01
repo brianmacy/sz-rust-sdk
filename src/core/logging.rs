@@ -19,7 +19,7 @@ use crate::logging::{
 };
 use crate::traits::SzLogging;
 use std::cell::Cell;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -96,15 +96,25 @@ fn refuse_inside_callback(operation: &str) -> SzResult<()> {
     Ok(())
 }
 
-/// Native entry point for every Rust registration (`SzLogCallback`). `user_data` is that
-/// registration's own [`CallbackSlot`]; nothing here is shared between registrations.
-unsafe extern "C" fn on_log(
-    level: c_int,
-    module: *const c_char,
-    message: *const c_char,
-    user_data: *mut c_void,
-) {
-    if module.is_null() || message.is_null() || user_data.is_null() {
+/// The native entry point of every registration (`SzLogCallbackEx`): reads the record, then calls
+/// the slot's closure with an [`SzLogRecord`] borrowing native's strings.
+unsafe extern "C" fn on_log(record: *const native::SzLogRecord, user_data: *mut c_void) {
+    if record.is_null() || user_data.is_null() {
+        return;
+    }
+    // SAFETY: native passes a record valid for the duration of this call. Fields before
+    // `session` exist in every Ex record; they are read through the pointer, never as a whole
+    // struct, because an older libSz's record is shorter (see `log_record_session`).
+    let (level, module, message, timestamp_ns, thread_id) = unsafe {
+        (
+            ptr::addr_of!((*record).level).read(),
+            ptr::addr_of!((*record).module).read(),
+            ptr::addr_of!((*record).message).read(),
+            ptr::addr_of!((*record).timestamp_ns).read(),
+            ptr::addr_of!((*record).thread_id).read(),
+        )
+    };
+    if module.is_null() || message.is_null() {
         return;
     }
     // Out of range, or OFF (a filter value, never a message level): drop.
@@ -118,10 +128,17 @@ unsafe extern "C" fn on_log(
     if !slot.active.load(Ordering::Acquire) {
         return;
     }
-    // SAFETY: native passes NUL-terminated strings valid for the duration of this call.
-    let (module, message) = unsafe { (CStr::from_ptr(module), CStr::from_ptr(message)) };
-    // SZ-FUTURE(SzLogging_registerCallbackEx SzLogRecord.timestamp_ns / thread_id)
-    let record = SzLogRecord::new(level, module, message, None, None);
+    // SAFETY: native passes NUL-terminated strings valid for the duration of this call; the
+    // session is read only when the record's size covers it.
+    let (module, message, session) = unsafe {
+        (
+            CStr::from_ptr(module),
+            CStr::from_ptr(message),
+            native::log_record_session(record),
+        )
+    };
+    let record = SzLogRecord::new(level, module, message, Some(timestamp_ns), Some(thread_id))
+        .with_session(session);
     let _depth = DepthGuard::enter();
     // AssertUnwindSafe: the closure is user-owned and only called through `&dyn Fn`; state it left
     // half-updated by a panic is its own (mutexes poison), as with `std::thread::spawn`.
@@ -174,13 +191,16 @@ impl SzLoggingCore {
     ) -> SzResult<SzLogRegistration> {
         refuse_inside_callback("registering a log callback")?;
         let slot = CallbackSlot::new_raw(callback);
-        // SAFETY: on_log matches SzLogCallback; the slot stays allocated while native may call it.
+        // SAFETY: on_log matches SzLogCallbackEx; the slot stays allocated while native may call
+        // it. No release hook: `unregister` frees the slot itself.
         let handle = unsafe {
-            native::SzLogging_registerCallbackWithFormat(
+            native::SzLogging_registerCallbackEx(
                 Some(on_log),
                 slot.as_ptr().cast::<c_void>(),
+                None,
                 options.min_level.to_native(),
                 options.format.to_native(),
+                native::SzLogScope_SZ_LOG_SCOPE_PROCESS.cast_signed(),
             )
         };
         match NonNull::new(handle) {
@@ -228,23 +248,26 @@ impl SzLogging for SzLoggingCore {
         callback: SzLogCallback,
     ) -> SzResult<()> {
         refuse_inside_callback("set_default_callback")?;
-        // Leaked: 4.5.0 has no release hook, and freeing a replaced default callback would require
-        // the SDK to track which closure is the current default.
-        // SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
+        // Leaked: freeing a replaced default callback would require the SDK to track which closure
+        // is the current default. SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
         let slot = CallbackSlot::new_raw(callback);
-        // SAFETY: on_log matches SzLogCallback; the slot is never freed. The return is always null.
-        unsafe {
-            native::SzLogging_setDefaultCallback(
+        // SAFETY: on_log matches SzLogCallbackEx; the slot is never freed. One call sets the
+        // default level and format.
+        let status = unsafe {
+            native::SzLogging_setDefaultCallbackEx(
                 Some(on_log),
                 slot.as_ptr().cast::<c_void>(),
+                None,
                 options.min_level.to_native(),
-            );
-        }
-        if options.format != SzLogFormat::Legacy {
-            // setDefaultCallback installs LEGACY; apply the requested format to the new default.
-            // SZ-FUTURE(SzLogging_setDefaultCallbackEx): one call sets level and format.
-            // SAFETY: plain value call with an in-range format.
-            unsafe { native::SzLogging_setDefaultFormatter(options.format.to_native()) };
+                options.format.to_native(),
+            )
+        };
+        if status != 0 {
+            // SAFETY: refused (-1 / -3): native holds no reference to the slot.
+            drop(unsafe { Box::from_raw(slot.as_ptr()) });
+            return Err(SzError::unrecoverable(format!(
+                "SzLogging_setDefaultCallbackEx refused the callback (status {status})"
+            )));
         }
         Ok(())
     }
@@ -367,20 +390,27 @@ fn check_log_file_writable(path: &Path) -> SzResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_int;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
     /// Calls the trampoline the way native does.
+    fn native_record(level: c_int, module: &CStr, message: &CStr) -> native::SzLogRecord {
+        native::SzLogRecord {
+            size: std::mem::size_of::<native::SzLogRecord>(),
+            level,
+            module: module.as_ptr(),
+            message: message.as_ptr(),
+            timestamp_ns: 7,
+            thread_id: 42,
+            session: ptr::null(),
+        }
+    }
+
     fn deliver(slot: NonNull<CallbackSlot>, level: c_int, module: &CStr, message: &CStr) {
-        // SAFETY: valid strings and a live slot.
-        unsafe {
-            on_log(
-                level,
-                module.as_ptr(),
-                message.as_ptr(),
-                slot.as_ptr().cast(),
-            )
-        };
+        let record = native_record(level, module, message);
+        // SAFETY: a valid record and a live slot.
+        unsafe { on_log(&record, slot.as_ptr().cast()) };
     }
 
     fn free(slot: NonNull<CallbackSlot>) {
@@ -396,18 +426,23 @@ mod tests {
             assert_eq!(r.message(), "x");
             assert_eq!(r.module(), "m");
             assert_eq!(r.level(), SzLogLevel::Info);
-            assert_eq!(r.timestamp(), None);
-            assert_eq!(r.thread_id(), None);
+            assert_eq!(r.timestamp_ns(), Some(7));
+            assert_eq!(r.thread_id(), Some(42));
+            assert_eq!(r.session(), None, "a process-level line names no session");
             assert!(inside_callback());
             counter.fetch_add(1, Ordering::SeqCst);
         }));
         deliver(slot, 2, c"m:h", c"x");
         deliver(slot, 99, c"m:h", c"x"); // level out of range: dropped
         deliver(slot, 6, c"m:h", c"x"); // OFF is never a message level: dropped
+        let mut no_module = native_record(2, c"m", c"x");
+        no_module.module = ptr::null();
+        let record = native_record(2, c"m", c"x");
         // SAFETY: null arguments are rejected before any dereference.
         unsafe {
-            on_log(2, ptr::null(), c"x".as_ptr(), slot.as_ptr().cast());
-            on_log(2, c"m".as_ptr(), c"x".as_ptr(), ptr::null_mut());
+            on_log(&no_module, slot.as_ptr().cast());
+            on_log(&record, ptr::null_mut());
+            on_log(ptr::null(), slot.as_ptr().cast());
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(!inside_callback(), "depth restored");
@@ -427,6 +462,31 @@ mod tests {
             Arc::strong_count(&calls),
             1,
             "freeing the slot drops the closure"
+        );
+    }
+
+    #[test]
+    fn test_trampoline_reads_session_only_when_size_covers_it() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let slot = CallbackSlot::new_raw(Box::new(move |r: &SzLogRecord<'_>| {
+            let session = r.session().map(|s| s.into_owned());
+            sink.lock()
+                .unwrap()
+                .push((session.clone(), r.to_entry().session));
+        }));
+        let mut record = native_record(2, c"m:h", c"x");
+        record.session = c"repoA".as_ptr();
+        // SAFETY: a valid record and a live slot.
+        unsafe { on_log(&record, slot.as_ptr().cast()) };
+        record.size = std::mem::offset_of!(native::SzLogRecord, session);
+        // SAFETY: as above; the shorter size hides the session field.
+        unsafe { on_log(&record, slot.as_ptr().cast()) };
+        free(slot);
+        let repo = Some("repoA".to_string());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(repo.clone(), repo), (None, None)]
         );
     }
 

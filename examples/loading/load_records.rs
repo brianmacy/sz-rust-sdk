@@ -73,9 +73,10 @@ fn get_records() -> HashMap<(String, String), String> {
 fn main() -> SzResult<()> {
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("sz-rust-sdk-load-records")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-load-records")?;
 
     // Get the engine from the environment
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let engine = session.get_engine()?;
 
     println!("Loading records into Senzing repository...\n");
 

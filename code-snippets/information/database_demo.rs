@@ -26,15 +26,16 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Retrieving database and system information...");
 
     // Initialize the engine with automatic setup to ensure proper configuration
-    let _engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let _engine = session.get_engine()?;
 
     // Get diagnostic and config manager components
-    let diagnostic = environment.get_diagnostic()?;
-    let config_manager = environment.get_config_manager()?;
+    let diagnostic = session.get_diagnostic()?;
+    let config_manager = session.get_config_manager()?;
 
     // Display various types of database information
     display_repository_info(&diagnostic)?;

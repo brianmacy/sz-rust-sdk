@@ -18,8 +18,8 @@ use std::sync::Arc;
 ///
 /// 1. **Creation**: Initializes or obtains the Senzing environment
 /// 2. **Usage**: Access the environment via `Deref` or `env()` method
-/// 3. **Destruction**: When dropped, removes the singleton reference and
-///    attempts to release native resources
+/// 3. **Destruction**: When dropped, destroys the environment, which closes
+///    every session opened from it (whoever else still holds the `Arc`)
 ///
 /// # Example
 ///
@@ -28,11 +28,13 @@ use std::sync::Arc;
 /// use sz_rust_sdk::prelude::*;
 ///
 /// # let env = ExampleEnvironment::initialize("doctest_guard_struct")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_struct")?;
 /// // Guard automatically manages the lifecycle
 /// let guard = SenzingGuard::from_env(env);
 ///
 /// // Access environment and components
-/// let engine = guard.get_engine()?;
+/// let session = ExampleEnvironment::open_session(&guard, "doctest_guard_struct")?;
+/// let engine = session.get_engine()?;
 /// let product = guard.get_product()?;
 ///
 /// // Add records
@@ -53,27 +55,14 @@ use std::sync::Arc;
 /// | Aspect | `SenzingGuard` | Manual `destroy()` |
 /// |--------|----------------|-------------------|
 /// | Resource release | Automatic on drop | Explicit call required |
-/// | Error handling | Panics on cleanup failure | Returns `SzResult` |
-/// | Multiple references | Must be sole owner | Returns error if refs exist |
-/// | Idiomatic Rust | ✅ RAII pattern | ❌ Explicit lifecycle |
+/// | Error handling | Reported on stderr | Returns `SzResult` |
+/// | Other `Arc` holders | Destroyed regardless | Destroyed regardless |
 ///
-/// # Why Use This Instead of a Custom `Drop`
+/// # Drop Behavior
 ///
-/// The [`SzEnvironmentCore::destroy()`](super::SzEnvironmentCore::destroy)
-/// method takes `Arc<Self>` by value, which makes it tricky to call from a
-/// `Drop` implementation (since `Drop` only gives `&mut self`).
-/// `SenzingGuard` solves this by storing the Arc in an `Option` and using
-/// `.take()` to safely move it out before calling `destroy()`. If you write
-/// your own wrapper, follow the same pattern — see the safety notes on
-/// [`SzEnvironmentCore::destroy()`](super::SzEnvironmentCore::destroy)
-/// for details.
-///
-/// # Panic Behavior
-///
-/// The guard will panic if cleanup fails during `Drop`. This is intentional
-/// to prevent silent resource leaks. If you need to handle cleanup errors
-/// gracefully, use the explicit `into_inner()` method and call `destroy()`
-/// manually.
+/// `Drop` cannot return an error, so a failed destroy (a call still in flight at the deadline,
+/// or a drop from inside a log callback) is reported on stderr. Use
+/// [`try_cleanup`](Self::try_cleanup) to handle it.
 pub struct SenzingGuard {
     env: Option<Arc<super::SzEnvironmentCore>>,
 }
@@ -97,6 +86,7 @@ impl SenzingGuard {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_guard_new")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_new")?;
     /// // SenzingGuard::new(name, settings, verbose) initializes directly.
     /// // Here we use from_env with a pre-initialized environment:
     /// let guard = SenzingGuard::from_env(env);
@@ -120,6 +110,7 @@ impl SenzingGuard {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_guard_from_env")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_from_env")?;
     /// let guard = SenzingGuard::from_env(env);
     /// // guard now owns the Arc and will clean up on drop
     /// let product = guard.get_product()?;
@@ -150,6 +141,7 @@ impl SenzingGuard {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_guard_into_inner")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_into_inner")?;
     /// let guard = SenzingGuard::from_env(env);
     /// let env = guard.into_inner();
     /// // Manual cleanup required after into_inner()
@@ -172,6 +164,7 @@ impl SenzingGuard {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_guard_try_cleanup")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_try_cleanup")?;
     /// let guard = SenzingGuard::from_env(env);
     /// // ... use guard ...
     /// if let Err(e) = guard.try_cleanup() {
@@ -200,21 +193,10 @@ impl std::ops::Deref for SenzingGuard {
 // Implement Drop to automatically clean up resources
 impl Drop for SenzingGuard {
     fn drop(&mut self) {
-        if let Some(env) = self.env.take() {
-            // Attempt to destroy the environment
-            // If this fails (e.g., other references exist), we log and continue
-            // rather than panicking, to be more forgiving in edge cases
-            match env.destroy() {
-                Ok(()) => {}
-                Err(e) => {
-                    // Only log if this is a genuine error, not "already destroyed"
-                    if !e.to_string().contains("already destroyed")
-                        && !e.to_string().contains("other references")
-                    {
-                        eprintln!("SenzingGuard: cleanup warning: {e}");
-                    }
-                }
-            }
+        if let Some(env) = self.env.take()
+            && let Err(e) = env.destroy()
+        {
+            eprintln!("SenzingGuard: cleanup warning: {e}");
         }
     }
 }

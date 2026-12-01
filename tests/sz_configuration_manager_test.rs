@@ -17,7 +17,8 @@ fn test_config_manager_initialization() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-config-manager-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-config-manager-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager retrieved successfully");
 
     ExampleEnvironment::cleanup(env)?;
@@ -33,7 +34,8 @@ fn test_create_config() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-create-config-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-create-config-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available for testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -49,7 +51,8 @@ fn test_get_default_config_id() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-default-config-id-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-default-config-id-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +68,8 @@ fn test_create_config_from_invalid_id() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-config-invalid-id-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-config-invalid-id-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -81,7 +85,8 @@ fn test_create_config_from_invalid_definition() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-config-invalid-json-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-config-invalid-json-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -97,7 +102,8 @@ fn test_data_source_management() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-data-source-mgmt-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-data-source-mgmt-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available for data source management");
 
     ExampleEnvironment::cleanup(env)?;
@@ -113,7 +119,8 @@ fn test_register_duplicate_data_source() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-duplicate-ds-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-duplicate-ds-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -129,7 +136,9 @@ fn test_unregister_nonexistent_data_source() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-unregister-nonexistent-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-unregister-nonexistent-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -145,7 +154,8 @@ fn test_register_empty_data_source_name() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-empty-ds-name-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-empty-ds-name-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -161,7 +171,8 @@ fn test_register_config() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-register-config-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-register-config-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -177,7 +188,8 @@ fn test_replace_default_config_id() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-replace-config-id-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-replace-config-id-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available");
 
     ExampleEnvironment::cleanup(env)?;
@@ -193,7 +205,8 @@ fn test_configuration_lifecycle() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-config-lifecycle-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-config-lifecycle-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available for lifecycle testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -209,7 +222,8 @@ fn test_multiple_data_source_operations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-multiple-ds-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-multiple-ds-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available for multiple operations");
 
     ExampleEnvironment::cleanup(env)?;
@@ -225,7 +239,8 @@ fn test_configuration_error_recovery() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-config-error-recovery-test")?;
-    let _config_manager = env.get_config_manager()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-config-error-recovery-test")?;
+    let _config_manager = session.get_config_manager()?;
     eprintln!("Config manager available for error recovery testing");
 
     ExampleEnvironment::cleanup(env)?;

@@ -36,6 +36,10 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment
     let environment = get_environment()?;
+    let session = std::sync::Arc::new(sz_rust_sdk::helpers::ExampleEnvironment::open_session(
+        &environment,
+        "redo_continuous_via_futures_example",
+    )?);
 
     println!("✅ Environment initialized");
     println!(
@@ -48,7 +52,7 @@ fn main() -> SzResult<()> {
 
     // Run redo processing with thread pool
     let start_time = Instant::now();
-    run_redo_processing_with_thread_pool(environment, start_time)?;
+    run_redo_processing_with_thread_pool(&session, start_time)?;
 
     // Print final statistics
     let processed = REDO_PROCESSED.load(Ordering::Relaxed);
@@ -86,7 +90,7 @@ fn setup_signal_handler() {
 
 /// Run redo processing using a thread pool with real Senzing API
 fn run_redo_processing_with_thread_pool(
-    environment: std::sync::Arc<SzEnvironmentCore>,
+    session: &std::sync::Arc<SzSessionCore>,
     start_time: Instant,
 ) -> SzResult<()> {
     // Create channel for distributing redo records to worker threads
@@ -97,11 +101,11 @@ fn run_redo_processing_with_thread_pool(
     let mut handles = Vec::new();
     for thread_id in 0..THREAD_POOL_SIZE {
         let rx_clone = Arc::clone(&rx);
-        let env_clone = environment.clone(); // Clone environment for each thread
+        let session = std::sync::Arc::clone(session); // Each thread shares the session
 
         let handle = thread::spawn(move || {
             // Each thread gets its own engine instance (thread-safe design)
-            match env_clone.get_engine() {
+            match session.get_engine() {
                 Ok(engine) => {
                     worker_thread_redo_processor(thread_id, rx_clone, engine);
                 }
@@ -116,8 +120,8 @@ fn run_redo_processing_with_thread_pool(
 
     // Producer thread - finds and distributes redo records
     let producer_handle = {
-        let env_clone = environment.clone();
-        thread::spawn(move || match env_clone.get_engine() {
+        let session = std::sync::Arc::clone(session);
+        thread::spawn(move || match session.get_engine() {
             Ok(engine) => {
                 redo_producer_thread(tx, engine, start_time);
             }

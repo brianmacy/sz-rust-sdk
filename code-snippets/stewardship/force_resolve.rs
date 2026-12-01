@@ -25,12 +25,13 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Force Resolve Example");
     println!("====================");
 
     // Get the engine with automatic setup which ensures proper configuration
-    let engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let engine = session.get_engine()?;
 
     // First, let's load some test records that might not automatically resolve
     println!("\n1. Loading test records...");
@@ -54,7 +55,7 @@ fn main() -> SzResult<()> {
     }"#;
 
     // Load the records
-    let load_flags = SzFlags::ADD_RECORD_DEFAULT_FLAGS;
+    let load_flags = SzFlags::ADD_RECORD_ALL_FLAGS;
     let info1 = engine.add_record("TEST", "FORCE_RESOLVE_1", record1, Some(load_flags))?;
     let info2 = engine.add_record("TEST", "FORCE_RESOLVE_2", record2, Some(load_flags))?;
 
@@ -109,7 +110,7 @@ fn main() -> SzResult<()> {
         println!("\n4. Performing force resolve...");
 
         // The reevaluate method forces resolution between entities
-        let reevaluate_flags = SzFlags::REEVALUATE_ENTITY_DEFAULT_FLAGS;
+        let reevaluate_flags = SzFlags::REEVALUATE_ENTITY_ALL_FLAGS;
         let reevaluate_info = engine.reevaluate_entity(entity_id1, Some(reevaluate_flags))?;
 
         println!("Reevaluate info: {}", reevaluate_info);
@@ -119,7 +120,7 @@ fn main() -> SzResult<()> {
         println!("\n5. Alternative: Using load flags to encourage resolution...");
 
         // Reload one of the records with flags that might encourage resolution
-        let force_flags = SzFlags::ADD_RECORD_DEFAULT_FLAGS;
+        let force_flags = SzFlags::ADD_RECORD_ALL_FLAGS;
         let reload_info =
             engine.add_record("TEST", "FORCE_RESOLVE_1", record1, Some(force_flags))?;
         println!("Reload info: {}", reload_info);

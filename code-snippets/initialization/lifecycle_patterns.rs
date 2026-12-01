@@ -36,6 +36,7 @@ fn pattern_raii_guard() -> SzResult<()> {
     // For this example, we use ExampleEnvironment helper which creates an
     // isolated test database. In production, you'd use SenzingGuard::new() directly.
     let env = ExampleEnvironment::initialize("lifecycle-raii")?;
+    let session = ExampleEnvironment::open_session(&env, "lifecycle-raii")?;
 
     // Wrap in SenzingGuard for automatic cleanup
     let guard = SenzingGuard::from_env(env);
@@ -45,7 +46,7 @@ fn pattern_raii_guard() -> SzResult<()> {
     let version = product.get_version()?;
     println!("  Senzing version: {}", &version[..50.min(version.len())]);
 
-    let engine = guard.get_engine()?;
+    let engine = session.get_engine()?;
     println!("  Engine ready: {:p}", &*engine);
 
     // Drop components before guard
@@ -69,6 +70,7 @@ fn pattern_manual_cleanup() -> SzResult<()> {
 
     // Get environment instance
     let env = ExampleEnvironment::initialize("lifecycle-manual")?;
+    let session = ExampleEnvironment::open_session(&env, "lifecycle-manual")?;
 
     // Check the reference count (educational - don't do this in production)
     println!(

@@ -1,4 +1,6 @@
-//! Datastore snapshot / restore for [`SzEnvironmentCore`].
+//! Datastore snapshot / restore for one session's repository: free functions over
+//! [`&dyn SzSession`](crate::traits::SzSession), because they only compose engine and
+//! config-manager calls.
 //!
 //! The `internal://` datastore is in-memory only, so its contents are lost when
 //! the process exits. This module implements a portable, version-checked snapshot
@@ -28,7 +30,7 @@
 
 use crate::error::{SzError, SzResult};
 use crate::flags::SzFlags;
-use crate::traits::SzEnvironment;
+use crate::traits::{SzEnvironment, SzSession};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -100,9 +102,9 @@ fn check_manifest(manifest: &SnapshotManifest) -> SzResult<()> {
 }
 
 /// Extracts the `VERSION` field from the engine's version JSON, if present.
-fn engine_version(env: &SzEnvironmentCore) -> String {
-    env.get_product()
-        .ok()
+fn engine_version() -> String {
+    SzEnvironmentCore::try_get_instance()
+        .and_then(|env| env.get_product().ok())
         .and_then(|p| p.get_version().ok())
         .and_then(|v| serde_json::from_str::<Value>(&v).ok())
         .and_then(|v| v.get("VERSION").and_then(Value::as_str).map(str::to_string))
@@ -182,17 +184,29 @@ fn read_line<R: BufRead, T: DeserializeOwned>(reader: &mut R, what: &str) -> SzR
     serde_json::from_str(line.trim_end()).map_err(SzError::from)
 }
 
-/// Implements [`SzEnvironment::export_datastore_snapshot`].
-pub(crate) fn export_snapshot(env: &SzEnvironmentCore, path: &Path) -> SzResult<()> {
-    if env.is_destroyed() {
-        return Err(SzError::unrecoverable("Environment has been destroyed"));
-    }
-
-    let engine = env.get_engine()?;
-    let config_mgr = env.get_config_manager()?;
+/// Writes a snapshot of `session`'s repository to `path`: the active configuration plus every
+/// loaded record, as portable JSON lines (see the [module docs](self)).
+///
+/// ```no_run
+/// # use sz_rust_sdk::helpers::ExampleEnvironment;
+/// use sz_rust_sdk::prelude::*;
+///
+/// # let env = ExampleEnvironment::initialize("doctest_export_snapshot")?;
+/// let session = ExampleEnvironment::open_session(&env, "doctest_export_snapshot")?;
+/// export_datastore_snapshot(&session, std::path::Path::new("repo.snapshot.jsonl"))?;
+/// # Ok::<(), SzError>(())
+/// ```
+///
+/// # Errors
+///
+/// `SzError::Configuration` when the repository has no registered configuration; `BadInput`
+/// when the file cannot be written; any engine error from the export.
+pub fn export_datastore_snapshot(session: &dyn SzSession, path: &Path) -> SzResult<()> {
+    let engine = session.get_engine()?;
+    let config_mgr = session.get_config_manager()?;
 
     // Capture the active configuration so it can be restored verbatim.
-    let config_id = env.get_active_config_id()?;
+    let config_id = session.get_active_config_id()?;
     if config_id == 0 {
         return Err(SzError::configuration(
             "No configuration is registered in the datastore; nothing to snapshot",
@@ -213,7 +227,7 @@ pub(crate) fn export_snapshot(env: &SzEnvironmentCore, path: &Path) -> SzResult<
         format: SNAPSHOT_FORMAT.to_string(),
         format_version: SNAPSHOT_FORMAT_VERSION,
         sdk_version: env!("CARGO_PKG_VERSION").to_string(),
-        engine_version: engine_version(env),
+        engine_version: engine_version(),
         created_epoch: now_epoch_secs(),
     };
     write_line(&mut writer, &manifest)?;
@@ -250,12 +264,29 @@ pub(crate) fn export_snapshot(env: &SzEnvironmentCore, path: &Path) -> SzResult<
     Ok(())
 }
 
-/// Implements [`SzEnvironment::import_datastore_snapshot`].
-pub(crate) fn import_snapshot(env: &SzEnvironmentCore, path: &Path) -> SzResult<()> {
-    if env.is_destroyed() {
-        return Err(SzError::unrecoverable("Environment has been destroyed"));
-    }
-
+/// Restores a snapshot written by [`export_datastore_snapshot`] into `session`'s repository.
+///
+/// The snapshot's configuration is checked against this process first
+/// ([`SzConfigManager::check_config_for_process`](crate::traits::SzConfigManager::check_config_for_process):
+/// its metaphone version must match the one the process recorded), and only then registered as
+/// the repository's default and activated; the records are then re-added. A mismatch therefore
+/// leaves the repository's default configuration unchanged.
+///
+/// ```no_run
+/// # use sz_rust_sdk::helpers::ExampleEnvironment;
+/// use sz_rust_sdk::prelude::*;
+///
+/// # let env = ExampleEnvironment::initialize("doctest_import_snapshot")?;
+/// let session = ExampleEnvironment::open_session(&env, "doctest_import_snapshot")?;
+/// import_datastore_snapshot(&session, std::path::Path::new("repo.snapshot.jsonl"))?;
+/// # Ok::<(), SzError>(())
+/// ```
+///
+/// # Errors
+///
+/// `BadInput` for a missing, truncated or incompatible snapshot; SENZ9816 (`Configuration`)
+/// when its configuration's metaphone version differs from this process's.
+pub fn import_datastore_snapshot(session: &dyn SzSession, path: &Path) -> SzResult<()> {
     let file = std::fs::File::open(path).map_err(|e| {
         SzError::bad_input(format!(
             "Cannot open snapshot file '{}': {e}",
@@ -272,18 +303,20 @@ pub(crate) fn import_snapshot(env: &SzEnvironmentCore, path: &Path) -> SzResult<
     // Line 2: configuration. Register it and make it the default so the engine
     // initializes against the restored configuration.
     let snapshot_config: SnapshotConfig = read_line(&mut reader, "configuration")?;
-    let config_mgr = env.get_config_manager()?;
+    let config_mgr = session.get_config_manager()?;
+    // Check BEFORE committing the default: a config this process cannot run must never become it.
+    config_mgr.check_config_for_process(&snapshot_config.config)?;
     let config_id = config_mgr.set_default_config(
         &snapshot_config.config,
         Some("Restored from datastore snapshot"),
     )?;
     // `reinitialize` initializes the engine if needed, then activates the restored
     // configuration. This works whether or not the engine has been used yet.
-    env.reinitialize(config_id)?;
+    session.reinitialize(config_id)?;
 
     // Remaining lines: records. Re-add each so the engine re-resolves them into the
     // same entities as the source datastore.
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     for line in reader.lines() {
         let line = line.map_err(|e| SzError::bad_input(format!("Failed reading snapshot: {e}")))?;
         if line.trim().is_empty() {

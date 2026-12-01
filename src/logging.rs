@@ -480,6 +480,7 @@ pub struct SzLogRecord<'a> {
     message: &'a CStr,
     timestamp_ns: Option<i64>,
     thread_id: Option<u64>,
+    session: Option<&'a CStr>,
 }
 
 impl<'a> SzLogRecord<'a> {
@@ -497,7 +498,24 @@ impl<'a> SzLogRecord<'a> {
             message,
             timestamp_ns,
             thread_id,
+            session: None,
         }
+    }
+
+    /// The same record, logged for `session`.
+    pub(crate) fn with_session(mut self, session: Option<&'a CStr>) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// The session the message was logged for (v5): the name given to
+    /// [`SzSessionBuilder::name`](crate::SzSessionBuilder::name). `None` for a process-level line
+    /// (environment init and destroy, the logging API itself, threads no session owns). Set for
+    /// every line logged inside a call on a session, its open and close, and its own background
+    /// threads, so one process-wide stream can be filtered or routed by repository. Invalid
+    /// UTF-8 is replaced lossily.
+    pub fn session(&self) -> Option<Cow<'a, str>> {
+        self.session.map(CStr::to_string_lossy)
     }
 
     /// The message's severity.
@@ -572,6 +590,7 @@ impl<'a> SzLogRecord<'a> {
             message: self.message().into_owned(),
             timestamp: self.timestamp(),
             thread_id: self.thread_id,
+            session: self.session().map(Cow::into_owned),
         }
     }
 }
@@ -591,6 +610,7 @@ impl fmt::Debug for SzLogRecord<'_> {
             .field("message", &self.message)
             .field("timestamp_ns", &self.timestamp_ns)
             .field("thread_id", &self.thread_id)
+            .field("session", &self.session)
             .finish()
     }
 }
@@ -624,6 +644,9 @@ pub struct SzLogEntry {
     pub timestamp: Option<SystemTime>,
     /// OS id of the logging thread; `None` until Senzing >= 4.5.1 / 4.6.0.
     pub thread_id: Option<u64>,
+    /// The session the message was logged for ([`SzLogRecord::session`]); `None` for a
+    /// process-level line.
+    pub session: Option<String>,
 }
 
 impl fmt::Display for SzLogEntry {

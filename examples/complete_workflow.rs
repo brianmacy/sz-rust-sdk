@@ -13,10 +13,11 @@ fn main() -> SzResult<()> {
     // Step 1: Initialize the Senzing environment
     println!("1. Initializing Senzing Environment");
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("complete-workflow")?);
+    let session = ExampleEnvironment::open_session(&env, "complete-workflow")?;
     println!("   ✓ Environment ready!\n");
 
     // Get the engine component (focus on what works)
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     println!("   ✓ Engine component ready");
 
     // Step 2: Demonstrate searching functionality

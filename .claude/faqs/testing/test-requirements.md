@@ -16,11 +16,15 @@ Doc tests use `ExampleEnvironment` in hidden `#` lines for setup:
 /// use sz_rust_sdk::prelude::*;
 ///
 /// # let env = ExampleEnvironment::initialize("doctest_unique_name")?;
-/// let engine = env.get_engine()?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_unique_name")?;
+/// let engine = session.get_engine()?;
 /// // ... visible API demonstration ...
 /// # Ok::<(), SzError>(())
 /// ```
 ````
+
+Session names are unique among open sessions (SENZ9823): a hidden setup session and a visible
+`session_builder().name(..)` in the same doctest need different names.
 
 ### Test Naming
 

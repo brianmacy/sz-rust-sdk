@@ -18,7 +18,33 @@ use crate::error::{ErrorCategory, ErrorContext, SzError};
 use crate::error_category_generated::{SzErrorCategory, classify};
 
 /// Maps a Senzing error code to the appropriate [`SzError`] variant, via the shared taxonomy.
+/// v5 session lifecycle codes (szerrors.json). `szerrors.json` files them under the base class,
+/// so they are mapped by number, ahead of the class taxonomy.
+const SESSION_CLOSED: i64 = 9818;
+const SESSION_CAP_REACHED: i64 = 9819;
+const CLOSE_IN_CALL: i64 = 9820;
+const SESSION_FAULTED: i64 = 9824;
+const CLOSE_TIMED_OUT: i64 = 9833;
+
+/// The session variant of a v5 session lifecycle code, or `None`.
+fn session_category(error_code: i64) -> Option<ErrorCategory> {
+    match error_code {
+        SESSION_CLOSED => Some(ErrorCategory::SessionClosed),
+        SESSION_CAP_REACHED => Some(ErrorCategory::SessionCapReached),
+        CLOSE_IN_CALL => Some(ErrorCategory::CloseInCall),
+        SESSION_FAULTED | CLOSE_TIMED_OUT => Some(ErrorCategory::SessionFaulted),
+        _ => None,
+    }
+}
+
 pub(super) fn map_error_code(error_code: i64, ctx: ErrorContext) -> SzError {
+    match session_category(error_code) {
+        Some(ErrorCategory::SessionClosed) => return SzError::SessionClosed(ctx),
+        Some(ErrorCategory::SessionCapReached) => return SzError::SessionCapReached(ctx),
+        Some(ErrorCategory::CloseInCall) => return SzError::CloseInCall(ctx),
+        Some(_) => return SzError::SessionFaulted(ctx),
+        None => {}
+    }
     match classify(error_code as i32) {
         SzErrorCategory::Base => SzError::Unknown(ctx),
         SzErrorCategory::BadInput => SzError::BadInput(ctx),
@@ -40,6 +66,9 @@ pub(super) fn map_error_code(error_code: i64, ctx: ErrorContext) -> SzError {
 /// shared taxonomy. Mirrors the per-class hierarchy chains from the prior per-code generator
 /// exactly (verified against all 456 original codes before this change).
 pub(super) fn get_error_hierarchy(error_code: i64) -> Vec<ErrorCategory> {
+    if let Some(category) = session_category(error_code) {
+        return vec![category];
+    }
     match classify(error_code as i32) {
         SzErrorCategory::Base => vec![],
         SzErrorCategory::BadInput => vec![ErrorCategory::BadInput],

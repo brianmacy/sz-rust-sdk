@@ -5,7 +5,8 @@ use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("basic-usage")?);
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "basic-usage")?;
+    let engine = session.get_engine()?;
 
     // Search for entities
     let search_attributes = r#"{"NAME_LAST": "Smith", "NAME_FIRST": "John"}"#;

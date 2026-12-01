@@ -14,4 +14,4 @@ Examples must demonstrate proper scaling with 4+ OS threads showing per-thread p
 
 ### Singleton Pattern
 
-`SzEnvironmentCore` implements a singleton pattern. `get_instance()` returns `Arc<SzEnvironmentCore>` — the same instance is shared across all threads. Individual engine/config/diagnostic instances are obtained per-thread via `env.get_engine()`.
+`SzEnvironmentCore` implements a singleton pattern. `get_instance()` returns `Arc<SzEnvironmentCore>` — the same instance is shared across all threads. Sessions (`SzSessionCore`, one per repository) are `Send + Sync`: share one with `&` (e.g. `std::thread::scope`) or an `Arc`, and take an engine per thread with `session.get_engine()`.

@@ -46,6 +46,7 @@ fn main() -> SzResult<()> {
     }
 
     let env = ExampleEnvironment::initialize("logging-verbose-toggle")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-verbose-toggle")?;
     let logging: Arc<dyn SzLogging> = Arc::from(env.get_logging()?);
 
     // Senzing 4.5.0: change the default output only before the engine is initialized.
@@ -78,7 +79,7 @@ fn main() -> SzResult<()> {
         }
     });
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     for (phase, verbose) in [("quiet", false), ("verbose", true), ("quiet again", false)] {
         request(verbose);
         wait_for_level(

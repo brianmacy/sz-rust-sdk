@@ -13,7 +13,8 @@ use sz_rust_sdk::prelude::*;
 #[serial]
 fn test_why_entity_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-entity-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-entity-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why entity not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -26,7 +27,8 @@ fn test_why_entity_not_found() -> SzResult<()> {
 #[serial]
 fn test_why_entity_same_entity() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-same-entity-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-same-entity-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why entity same entity testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -39,7 +41,8 @@ fn test_why_entity_same_entity() -> SzResult<()> {
 #[serial]
 fn test_why_records_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-records-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-records-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why records not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -52,7 +55,8 @@ fn test_why_records_not_found() -> SzResult<()> {
 #[serial]
 fn test_why_records_same_record() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-same-record-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-same-record-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why records same record testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +69,8 @@ fn test_why_records_same_record() -> SzResult<()> {
 #[serial]
 fn test_why_search_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-search-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-search-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why search not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -78,7 +83,9 @@ fn test_why_search_not_found() -> SzResult<()> {
 #[serial]
 fn test_why_search_invalid_json() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-search-invalid-json-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-search-invalid-json-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why search invalid JSON testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -91,7 +98,8 @@ fn test_why_search_invalid_json() -> SzResult<()> {
 #[serial]
 fn test_why_operations_flag_combinations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-flags-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-flags-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why operations flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -104,7 +112,8 @@ fn test_why_operations_flag_combinations() -> SzResult<()> {
 #[serial]
 fn test_why_operations_empty_parameters() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-empty-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-empty-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why operations empty parameters testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -117,7 +126,8 @@ fn test_why_operations_empty_parameters() -> SzResult<()> {
 #[serial]
 fn test_why_operations_invalid_entity_ids() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-invalid-ids-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-invalid-ids-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why operations invalid entity IDs testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -130,7 +140,8 @@ fn test_why_operations_invalid_entity_ids() -> SzResult<()> {
 #[serial]
 fn test_why_operations_no_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-no-flags-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-no-flags-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why operations no flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -143,7 +154,8 @@ fn test_why_operations_no_flags() -> SzResult<()> {
 #[serial]
 fn test_why_search_with_profile() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-search-profile-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-search-profile-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why search with profile testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -156,7 +168,8 @@ fn test_why_search_with_profile() -> SzResult<()> {
 #[serial]
 fn test_sequential_why_operations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-sequential-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-sequential-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for sequential why operations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -169,7 +182,8 @@ fn test_sequential_why_operations() -> SzResult<()> {
 #[serial]
 fn test_why_operations_error_recovery() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-why-error-recovery-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-why-error-recovery-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for why operations error recovery testing");
 
     ExampleEnvironment::cleanup(env)?;

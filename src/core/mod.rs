@@ -14,6 +14,7 @@ mod engine;
 mod guard;
 pub(crate) mod logging;
 mod product;
+mod session;
 mod snapshot;
 
 pub mod environment;
@@ -21,3 +22,5 @@ pub mod environment;
 // Public API: SzEnvironmentCore and SenzingGuard
 pub use environment::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
 pub use guard::SenzingGuard;
+pub use session::{SzSessionBuilder, SzSessionCore};
+pub use snapshot::{export_datastore_snapshot, import_datastore_snapshot};

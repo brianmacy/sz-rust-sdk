@@ -39,11 +39,12 @@ fn main() -> SzResult<()> {
     log::set_max_level(log::LevelFilter::Debug);
 
     let env = ExampleEnvironment::initialize("logging-forward-to-log")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-forward-to-log")?;
     let logging = env.get_logging()?;
     logging.set_default_output(SzLogOutput::Null)?; // `log` is the only sink
     let forwarding = logging.forward_to_log(SzLogLevel::Debug)?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     engine.add_record("TEST", "LOG_1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
     drop(engine);
     ExampleEnvironment::cleanup(env)?;

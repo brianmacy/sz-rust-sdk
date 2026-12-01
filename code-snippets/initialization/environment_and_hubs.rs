@@ -23,6 +23,7 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     // Access all hub components from the environment
     println!("Accessing Senzing hub components...");
@@ -32,15 +33,15 @@ fn main() -> SzResult<()> {
     println!("✓ Product hub: {:p}", &*product);
 
     // Get the Config Manager hub for configuration lifecycle management
-    let config_manager = environment.get_config_manager()?;
+    let config_manager = session.get_config_manager()?;
     println!("✓ Config Manager hub: {:p}", &*config_manager);
 
     // Get the Diagnostic hub for system monitoring and health checks
-    let diagnostic = environment.get_diagnostic()?;
+    let diagnostic = session.get_diagnostic()?;
     println!("✓ Diagnostic hub: {:p}", &*diagnostic);
 
     // Get the Engine hub for core entity resolution operations
-    let engine = environment.get_engine()?;
+    let engine = session.get_engine()?;
     println!("✓ Engine hub: {:p}", &*engine);
 
     println!("\n✅ All hub components successfully accessed!");

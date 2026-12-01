@@ -13,6 +13,7 @@ fn main() -> SzResult<()> {
     // Test 1: Create first instance
     println!("1. Creating first environment instance...");
     let env1 = SenzingGuard::from_env(ExampleEnvironment::initialize("singleton-test")?);
+    let session = ExampleEnvironment::open_session(&env1, "singleton-test")?;
     println!("✅ First instance created: {:p}", Arc::as_ptr(&env1));
 
     // Test 2: Try to create second instance with same parameters - should return the same one
@@ -35,12 +36,12 @@ fn main() -> SzResult<()> {
     println!("\n3. Testing operations with both references...");
 
     // Test with first reference
-    let engine1 = env1.get_engine()?;
-    println!("✅ Engine obtained from first reference");
+    let engine1 = session.get_engine()?;
+    println!("✅ Engine obtained through the first reference's session");
 
     // Test with second reference
-    let engine2 = env2.get_engine()?;
-    println!("✅ Engine obtained from second reference");
+    let engine2 = session.get_engine()?;
+    println!("✅ A second engine from the same session");
 
     // Test search operation with first engine
     println!("\n4. Testing search with first engine...");

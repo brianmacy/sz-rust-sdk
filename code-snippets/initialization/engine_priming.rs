@@ -24,9 +24,10 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     // Get the engine from the environment
-    let engine = environment.get_engine()?;
+    let engine = session.get_engine()?;
 
     println!("Starting engine priming...");
 

@@ -21,14 +21,15 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("register-data-sources")?;
+    let session = ExampleEnvironment::open_session(&env, "register-data-sources")?;
 
     // Ensure engine is initialized first (this sets up configuration with default data sources)
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let _engine = session.get_engine()?;
 
     println!("Demonstrating data source registration in Senzing...\n");
 
     // Get configuration information
-    let config_mgr = env.get_config_manager()?;
+    let config_mgr = session.get_config_manager()?;
     let current_config_id = config_mgr.get_default_config_id()?;
     println!("Current default configuration ID: {current_config_id}");
 
@@ -91,20 +92,17 @@ fn main() -> SzResult<()> {
     config_mgr.set_default_config_id(current_config_id)?;
     println!("✅ Set configuration {current_config_id} as default");
 
-    // Step 4: Reinitialize environment to pick up the updated configuration
-    println!("\n=== Step 4: Reinitializing environment with updated configuration ===");
-    // Drop current environment and recreate to pick up new configuration
+    // Step 4: Reinitialize the session to run the updated configuration (v5: in place, no
+    // environment restart)
+    println!("\n=== Step 4: Reinitializing the session with the updated configuration ===");
     drop(_engine);
-    ExampleEnvironment::cleanup(env)?;
-
-    // Create fresh environment that will pick up the new default configuration
-    let new_env = ExampleEnvironment::initialize("register-data-sources-verify")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&new_env)?;
-    let new_config_mgr = new_env.get_config_manager()?;
+    session.reinitialize(current_config_id)?;
+    let engine = session.get_engine()?;
+    let new_config_mgr = config_mgr;
 
     // Verify the environment is using the correct configuration
     let verify_config_id = new_config_mgr.get_default_config_id()?;
-    println!("✅ Environment reinitialized with configuration ID: {verify_config_id}");
+    println!("✅ Session reinitialized with configuration ID: {verify_config_id}");
 
     // Debug: Check what's actually in the current configuration
     let current_config = new_config_mgr.create_config_from_id(verify_config_id)?;
@@ -209,7 +207,9 @@ fn main() -> SzResult<()> {
         );
 
         // Clean up before failing
-        ExampleEnvironment::cleanup(new_env)?;
+        drop(engine);
+        session.close()?;
+        ExampleEnvironment::cleanup(env)?;
 
         return Err(SzError::configuration(format!(
             "Data source registration failed for: {failed_data_sources:?}"
@@ -253,7 +253,9 @@ fn main() -> SzResult<()> {
     println!("   - Identified that data source recognition requires complete configuration");
 
     // Clean up the test database
-    ExampleEnvironment::cleanup(new_env)?;
+    drop(engine);
+    session.close()?;
+    ExampleEnvironment::cleanup(env)?;
 
     Ok(())
 }
