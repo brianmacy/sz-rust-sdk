@@ -209,10 +209,11 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
 - **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
   `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
 - **Repository identity.** `"STORE": {"TENANT_UUID": "<uuid>"}` in the session settings gives a
-  new repository that UUID as its identity at the first open; a later open with another UUID is
-  refused (SENZ9825, `Configuration`), and a malformed one is `BadInput` (SENZ9837). Without it, the
-  first open generates one. `get_repository_info()` reports it as `tenantUuid` (lowercase) beside
-  `repositoryId`.
+  new repository that UUID as its identity at the first open. An open with a UUID is refused
+  (SENZ9825, `Configuration`) when the repository already holds another identity, including one a
+  first open without a UUID generated; a malformed UUID is `BadInput` (SENZ9837). Without the
+  setting, the first open generates an identity and later opens accept it. `get_repository_info()`
+  reports it as `tenantUuid` (lowercase) beside `repositoryId`.
 
 ## Usage Pattern
 

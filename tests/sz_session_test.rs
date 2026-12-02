@@ -300,7 +300,8 @@ fn open_with_config(
 
 /// `STORE.TENANT_UUID` in the session settings passes through to libSz: a new repository takes the
 /// UUID as its identity (`tenantUuid` in `get_repository_info`, lowercase, beside `repositoryId`);
-/// reopening it with the same UUID passes, and with another is refused (SENZ9825, `Configuration`).
+/// reopening it with the same UUID passes, and with another is refused (SENZ9825, `Configuration`);
+/// a malformed UUID is refused (SENZ9837, `BadInput`).
 #[test]
 #[serial]
 fn tenant_uuid_provisions_and_checks_the_repository() -> SzResult<()> {
@@ -349,6 +350,21 @@ fn tenant_uuid_provisions_and_checks_the_repository() -> SzResult<()> {
             );
         }
         Ok(_) => panic!("a repository holding another tenant's ID opened"),
+    }
+
+    let malformed = field("malformed_tenant_uuid")?;
+    let bad = env
+        .session_builder()
+        .name("tenant-uuid-malformed")
+        .settings(&settings_for(&malformed))
+        .open();
+    match &bad {
+        Err(e) => {
+            assert_eq!(e.error_code(), Some(9837), "{e:?}");
+            assert!(matches!(e, SzError::BadInput(_)), "{e:?}");
+            assert!(e.to_string().contains("STORE.TENANT_UUID"), "{e}");
+        }
+        Ok(_) => panic!("a malformed TENANT_UUID opened"),
     }
     ExampleEnvironment::cleanup(env)
 }

@@ -22,6 +22,7 @@
   "probe_record_id": "1",
   "tenant_uuid": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
   "other_tenant_uuid": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+  "malformed_tenant_uuid": "3f2504e04f8941d39a0c0305e82c3301",
   "mismatched_metaphone_version": 2,
   "snapshot_file": "metaphone_mismatch.snapshot.jsonl",
   "mismatched_runtime_setting": {
