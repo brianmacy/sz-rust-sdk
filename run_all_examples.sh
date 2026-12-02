@@ -22,6 +22,7 @@ examples=(
     "get_version"
     "engine_priming"
     "environment_and_hubs"
+    "session_cache"
     "load_records"
     "load_with_info"
     "minimal_test"

@@ -46,10 +46,11 @@ cargo run --example 2>&1 | grep "available examples"
 
 Examples demonstrating SDK initialization and environment setup.
 
-| Example                | Description                              | Run Command                                |
-| ---------------------- | ---------------------------------------- | ------------------------------------------ |
-| `environment_and_hubs` | Initialize SDK and get component handles | `cargo run --example environment_and_hubs` |
-| `engine_priming`       | Prime the engine for optimal performance | `cargo run --example engine_priming`       |
+| Example                | Description                                                    | Run Command                                |
+| ---------------------- | -------------------------------------------------------------- | ------------------------------------------ |
+| `environment_and_hubs` | Initialize SDK and get component handles                       | `cargo run --example environment_and_hubs` |
+| `engine_priming`       | Prime the engine for optimal performance                       | `cargo run --example engine_priming`       |
+| `session_cache`        | Farm process: sessions on demand, shed idle (`SzSessionCache`) | `cargo run --example session_cache`        |
 
 ### 📥 Loading
 

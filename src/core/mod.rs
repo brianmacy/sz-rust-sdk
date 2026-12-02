@@ -15,6 +15,7 @@ mod guard;
 pub(crate) mod logging;
 mod product;
 mod session;
+mod session_cache;
 mod snapshot;
 
 pub mod environment;
@@ -23,4 +24,5 @@ pub mod environment;
 pub use environment::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
 pub use guard::SenzingGuard;
 pub use session::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
+pub use session_cache::SzSessionCache;
 pub use snapshot::{export_datastore_snapshot, import_datastore_snapshot};

@@ -191,6 +191,14 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
   `PIPELINE.MAX_CONCURRENT_SESSIONS`), `CloseInCall` (SENZ9820: close or drop inside a call on the
   same session, such as a log callback; the session closes when that call exits) and
   `SessionFaulted` (SENZ9824); SENZ9832/9833 are `Retryable`.
+- **Session cache (farms).** `SzSessionCache::new(env, settings_provider, idle)` serves a process
+  that can be asked for any repository: `get(repository)` opens the session on first use and hands
+  every caller the same `Arc`; at `PIPELINE.MAX_CONCURRENT_SESSIONS` it closes the least recently
+  used idle session (nobody else holds its `Arc`) and retries once, else returns
+  `SessionCapReached`; `trim_idle()` closes sessions idle past the limit (no background thread).
+  The settings provider supplies each repository's settings and credentials on open; the cache
+  stores none. A close that times out (SENZ9833) keeps the session draining, never handed out, and
+  closes it again on the next pass. See `examples/initialization/session_cache.rs`.
 - **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
   `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
 
@@ -236,6 +244,7 @@ The SDK includes comprehensive examples demonstrating various use cases:
 
 - **`check_datastore_performance`** - Performance benchmarking
 - **`engine_priming`** - Engine optimization
+- **`session_cache`** - Farm process: `SzSessionCache` opens sessions on demand and sheds idle ones
 
 ### Logging
 
