@@ -7,7 +7,7 @@
 //! past a limit.
 
 use super::{SzEnvironmentCore, SzSessionCore};
-use crate::error::{SzError, SzResult};
+use crate::error::{ErrorContext, SzComponent, SzError, SzResult};
 use crate::traits::SzEnvironment;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -15,6 +15,15 @@ use std::time::{Duration, Instant};
 
 /// The settings provider: a repository's session settings (credentials included) by name.
 type SettingsProvider = dyn Fn(&str) -> SzResult<String> + Send + Sync;
+
+/// SENZ9833: a close that cannot finish yet because a call on the session is still running.
+const CLOSE_PENDING: i64 = 9833;
+
+/// True when nobody outside the cache holds the session and no call on it is running: closing it
+/// now neither pulls it from under a holder nor waits on a call.
+fn is_free(session: &Arc<SzSessionCore>) -> bool {
+    Arc::strong_count(session) == 1 && session.calls_in_flight() == 0
+}
 
 /// One repository's place in the cache.
 enum Slot {
@@ -25,24 +34,44 @@ enum Slot {
     },
     /// One thread is opening or closing this repository's session outside the lock; others wait.
     Busy,
-    /// Its close timed out with a call in flight (SENZ9833): still open natively, faulted, holding
-    /// its cap slot and its repository. Never handed out; every later pass closes it again.
-    Draining(SzSessionCore),
+    /// Shed but not closed yet: invalidated or faulted while still held or in a call, or its close
+    /// timed out with a call in flight (SENZ9833). Never handed out. It still holds its cap slot
+    /// and its repository; the first pass that finds it free closes it.
+    Retired(Arc<SzSessionCore>),
 }
 
 impl Slot {
-    /// The slot's place in the close order when it can be closed now, `None` otherwise. Draining
-    /// sessions come first (they hold a cap slot and serve nobody), then open sessions nobody
-    /// holds and none used after `used_by`, least recently used first.
+    /// The slot's place in the close order when it can be closed now without waiting, `None`
+    /// otherwise: free open sessions last used by `used_by`, least recently used first; then free
+    /// retired ones.
     fn close_order(&self, used_by: Option<Instant>) -> Option<(u8, Option<Instant>)> {
         match self {
-            Slot::Draining(_) => Some((0, None)),
             Slot::Open { session, last_used }
-                if Arc::strong_count(session) == 1 && used_by.is_some_and(|t| *last_used <= t) =>
+                if is_free(session) && used_by.is_some_and(|t| *last_used <= t) =>
             {
-                Some((1, Some(*last_used)))
+                Some((0, Some(*last_used)))
             }
+            Slot::Retired(session) if is_free(session) => Some((1, None)),
             _ => None,
+        }
+    }
+
+    /// Takes the session out of a free open or retired slot, leaving it [`Slot::Busy`]. Free is
+    /// checked under the cache lock, and the cache clones an `Arc` only under it, so the unwrap
+    /// succeeds; were it to fail, the slot is put back untouched.
+    fn take_free(&mut self) -> Option<SzSessionCore> {
+        if !matches!(self, Slot::Open { session, .. } | Slot::Retired(session) if is_free(session))
+        {
+            return None;
+        }
+        match std::mem::replace(self, Slot::Busy) {
+            Slot::Open { session, last_used } => Arc::try_unwrap(session)
+                .map_err(|session| *self = Slot::Open { session, last_used })
+                .ok(),
+            Slot::Retired(session) => Arc::try_unwrap(session)
+                .map_err(|session| *self = Slot::Retired(session))
+                .ok(),
+            Slot::Busy => None,
         }
     }
 }
@@ -51,8 +80,8 @@ impl Slot {
 enum CloseOutcome {
     /// The session is closed; its slot is free.
     Closed,
-    /// The close timed out (SENZ9833); the session is back in its slot, draining.
-    Draining(SzError),
+    /// The close timed out (SENZ9833); the session is back in its slot, retired.
+    Retired,
     /// Any other failure; the session was consumed.
     Failed(SzError),
 }
@@ -65,32 +94,43 @@ enum CloseOutcome {
 ///
 /// - [`get`](Self::get) opens lazily and hands every caller the same `Arc`.
 /// - At the session cap (`PIPELINE.MAX_CONCURRENT_SESSIONS`, a runtime setting) it closes the
-///   least recently used idle session and retries the open once. When every session is busy it
-///   returns [`SzError::SessionCapReached`] (SENZ9819).
-/// - [`trim_idle`](Self::trim_idle) closes the sessions idle longer than the `idle` limit. There
-///   is no background thread: call it from the service's own timer or request path.
+///   least recently used idle session and retries the open once. When no session can be closed it
+///   returns [`SzError::SessionCapReached`] (SENZ9819). Two threads at the cap at once can take
+///   each other's freed slot; the loser gets SENZ9819, which is `Retryable`.
+/// - [`trim_idle`](Self::trim_idle) closes the sessions not handed out by a `get` for longer than
+///   the `idle` limit. There is no background thread: call it from the service's timer.
+/// - [`invalidate`](Self::invalidate) sheds a repository's session (e.g. after
+///   [`SzError::SessionFaulted`]); the next `get` opens a new one.
 ///
-/// A session is **busy** while anyone outside the cache holds its `Arc`; only idle sessions are
-/// closed. Engines and config managers derived from a session do not keep it busy (they hold no
-/// `Arc`, spec §5): hold the `Arc` for as long as you use them. A call still running on a session
-/// that is closed is drained by the native close (bounded by `PIPELINE.SESSION_CLOSE_TIMEOUT_MS`).
+/// **Busy sessions are never closed.** A session is busy while anyone outside the cache holds its
+/// `Arc` or a call on it is running, through the session or an engine, config manager or
+/// diagnostic derived from it ([`SzSessionCore::calls_in_flight`]). So
+/// `cache.get(r)?.get_engine()?.add_record(..)` is safe: the call keeps the session busy.
+/// Between calls, an engine alone does not: hold the `Arc` across multi-call work such as an
+/// export.
 ///
-/// **A close that times out** (SENZ9833, a call still in flight) leaves the session open and
-/// faulted, holding its cap slot and its repository, and nothing closes it on its own. The cache
-/// keeps it as *draining*: never handed out, closed again first whenever the cache makes room,
-/// trims, or is asked for that repository (that get returns the SENZ9833 error while the call is
-/// still running). Each such retry can wait up to the close timeout.
+/// **Faulted sessions restart.** A session whose call returned SENZ9824 ([`SzSessionCore::is_faulted`])
+/// is never handed out again: the next `get` closes it, once nobody holds it and no call on it is
+/// running, and opens it again; until then that `get` fails fast with a `Retryable` SENZ9833
+/// error. A fault seen another way (the first call after a fault returns the cause, e.g. SENZ9825)
+/// is shed with [`invalidate`](Self::invalidate).
+///
+/// **Retired sessions.** A shed session that cannot be closed yet (held, in a call, or its close
+/// timed out, SENZ9833) is kept *retired*: never handed out, still holding its cap slot and its
+/// repository. It is closed by the first `trim_idle`, cap eviction (after every idle session) or
+/// `get` of its repository that finds it free, so no request ever waits a close timeout on it. A
+/// `get` of its repository meanwhile fails fast with a `Retryable` error coded SENZ9833.
 ///
 /// **Threads.** `get` is called from many request threads at once. The cache lock is held only to
 /// read and update the map: the settings provider and every native open and close run outside it,
-/// so a slow open or a close draining a call never blocks requests for other repositories. Each
-/// repository is marked busy while one thread opens or closes it, so concurrent gets of one
-/// repository wait for that open instead of opening it twice (which the engine refuses,
-/// SENZ9826).
+/// so a slow open never blocks requests for other repositories. Each repository is marked busy
+/// while one thread opens or closes it, so concurrent gets of one repository wait for that open
+/// instead of opening it twice (which the engine refuses, SENZ9826). The settings provider, and a
+/// log callback during the cache's own open or close, must not call the cache for the repository
+/// being opened or closed: that thread would wait on itself.
 ///
-/// Dropping the cache drops its sessions: those nobody holds close at once (a draining one closes
-/// again in its drop); held ones close when their last `Arc` drops. The environment's destroy
-/// closes them all.
+/// Dropping the cache drops its sessions: those nobody holds close at once; held ones close when
+/// their last `Arc` drops. The environment's destroy closes them all.
 ///
 /// ```no_run
 /// # use sz_rust_sdk::helpers::{ExampleEnvironment, test_repo_settings};
@@ -107,7 +147,7 @@ enum CloseOutcome {
 /// );
 /// let session = cache.get("customers")?; // opens on first use
 /// let engine = session.get_engine()?;
-/// // ... serve the request, holding `session` while `engine` is in use ...
+/// // ... serve the request ...
 /// drop(engine);
 /// drop(session);
 /// cache.trim_idle()?; // from the service's timer
@@ -123,8 +163,14 @@ pub struct SzSessionCache {
 
 impl std::fmt::Debug for SzSessionCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let slots = self.lock();
+        let retired = slots
+            .values()
+            .filter(|slot| matches!(slot, Slot::Retired(_)))
+            .count();
         f.debug_struct("SzSessionCache")
-            .field("open", &self.len())
+            .field("slots", &slots.len())
+            .field("retired", &retired)
             .field("idle", &self.idle)
             .finish_non_exhaustive()
     }
@@ -136,8 +182,10 @@ enum Claim<'a> {
     Ready(Arc<SzSessionCore>),
     /// Absent: this thread opens it.
     Open(BusyClaim<'a>),
-    /// Draining: this thread closes it again first.
-    Drain(BusyClaim<'a>, SzSessionCore),
+    /// Retired and free: this thread closes it, then opens the repository again.
+    Restart(BusyClaim<'a>, SzSessionCore),
+    /// Retired and still in use: fail fast.
+    Unavailable(SzError),
 }
 
 /// This thread's claim on a repository's slot, marked [`Slot::Busy`] while it opens or closes
@@ -154,7 +202,7 @@ impl BusyClaim<'_> {
         self.cache.lock().insert(self.repository.clone(), slot);
     }
 
-    /// Closes `session` outside the lock. A timed-out close puts it back as draining.
+    /// Closes `session` outside the lock. A timed-out close puts it back, retired.
     fn close(self, session: SzSessionCore) -> CloseOutcome {
         match session.close() {
             Ok(()) => CloseOutcome::Closed,
@@ -169,9 +217,9 @@ impl BusyClaim<'_> {
                 CloseOutcome::Closed
             }
             Err(err) => match err.into_parts() {
-                (error, Some(session)) => {
-                    self.settle(Slot::Draining(session));
-                    CloseOutcome::Draining(error)
+                (_, Some(session)) => {
+                    self.settle(Slot::Retired(Arc::new(session)));
+                    CloseOutcome::Retired
                 }
                 (error, None) => CloseOutcome::Failed(error),
             },
@@ -194,9 +242,10 @@ impl SzSessionCache {
     /// Creates an empty cache over `env`; it opens nothing until [`get`](Self::get).
     ///
     /// * `settings` - a repository's session settings (the SESSION groups, credentials included)
-    ///   by repository name; called on each open, outside the cache lock.
-    /// * `idle` - how long a session may go unused before [`trim_idle`](Self::trim_idle) closes
-    ///   it.
+    ///   by repository name; called on each open, outside the cache lock. It must not call this
+    ///   cache for the repository it is asked for.
+    /// * `idle` - how long a session may go without a [`get`](Self::get) before
+    ///   [`trim_idle`](Self::trim_idle) closes it.
     pub fn new(
         env: Arc<SzEnvironmentCore>,
         settings: impl Fn(&str) -> SzResult<String> + Send + Sync + 'static,
@@ -211,13 +260,14 @@ impl SzSessionCache {
         }
     }
 
-    /// The session of `repository`, opened on first use.
+    /// The session of `repository`, opened on first use, and opened again after it faulted or
+    /// was invalidated.
     ///
     /// # Errors
     ///
     /// - [`SzError::SessionCapReached`] (SENZ9819) at the cap with no idle session to close.
-    /// - [`SzError::Retryable`] (SENZ9833) when `repository`'s session is draining and its close
-    ///   timed out again: a call on it is still running.
+    /// - [`SzError::Retryable`] coded SENZ9833, at once, while `repository`'s retired session is
+    ///   still held or in a call.
     /// - [`SzError::EnvironmentDestroyed`] once the environment is destroyed.
     /// - The settings provider's error, or the native open's (e.g. SENZ9826 when the repository
     ///   is open in a session outside this cache).
@@ -231,23 +281,50 @@ impl SzSessionCache {
             match self.claim(repository) {
                 Claim::Ready(session) => return Ok(session),
                 Claim::Open(claim) => return self.open_claimed(claim),
-                Claim::Drain(claim, session) => match claim.close(session) {
+                Claim::Unavailable(error) => return Err(error),
+                Claim::Restart(claim, session) => match claim.close(session) {
                     CloseOutcome::Closed => continue,
-                    CloseOutcome::Draining(error) | CloseOutcome::Failed(error) => {
-                        return Err(error);
-                    }
+                    CloseOutcome::Retired => return Err(close_pending(repository)),
+                    CloseOutcome::Failed(error) => return Err(error),
                 },
             }
         }
     }
 
-    /// Closes every session idle longer than the `idle` limit, and retries the close of every
-    /// draining session. Returns how many sessions it closed.
+    /// Sheds `repository`'s session, e.g. after a call on it returned
+    /// [`SzError::SessionFaulted`]: no `get` hands it out again, and the next `get` opens a new
+    /// one. It is closed now when nobody holds it and no call on it is running; otherwise it is
+    /// retired and closed by the first pass that finds it free (see the type's docs). Nothing to
+    /// do when the cache has no session for `repository`.
+    ///
+    /// # Errors
+    ///
+    /// A close failure other than a timeout (a timed-out close leaves the session retired).
+    pub fn invalidate(&self, repository: &str) -> SzResult<()> {
+        let taken = {
+            let mut slots = self.wait_idle(self.lock(), repository);
+            let Some(slot) = slots.get_mut(repository) else {
+                return Ok(());
+            };
+            if let Slot::Open { session, .. } = slot {
+                *slot = Slot::Retired(Arc::clone(session));
+            }
+            slot.take_free()
+                .map(|session| (self.busy(repository), session))
+        };
+        match taken.map(|(claim, session)| claim.close(session)) {
+            Some(CloseOutcome::Failed(error)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Closes every session not handed out for longer than the `idle` limit, and every retired
+    /// session that is free. Busy sessions are skipped. Returns how many sessions it closed.
     ///
     /// # Errors
     ///
     /// The first close failure other than a timeout, after trying every session. A close that
-    /// times out again (SENZ9833) is not an error: the session stays draining.
+    /// times out (SENZ9833) is not an error: the session is retired.
     pub fn trim_idle(&self) -> SzResult<usize> {
         let used_by = Instant::now().checked_sub(self.idle);
         let mut tried = HashSet::new();
@@ -255,7 +332,7 @@ impl SzSessionCache {
         while let Some((claim, session)) = self.take_next(&mut tried, used_by) {
             match claim.close(session) {
                 CloseOutcome::Closed => closed += 1,
-                CloseOutcome::Draining(_) => {}
+                CloseOutcome::Retired => {}
                 CloseOutcome::Failed(error) => {
                     failure.get_or_insert(error);
                 }
@@ -264,7 +341,7 @@ impl SzSessionCache {
         failure.map_or(Ok(closed), Err)
     }
 
-    /// How many sessions are open and ready to hand out (not draining, opening or closing).
+    /// How many sessions are open and ready to hand out (not retired, opening or closing).
     pub fn len(&self) -> usize {
         self.lock()
             .values()
@@ -286,32 +363,46 @@ impl SzSessionCache {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Finds `repository`'s slot: the open session, or a claim to open or drain it. Waits while
-    /// another thread opens or closes it.
-    fn claim(&self, repository: &str) -> Claim<'_> {
-        let mut slots = self.lock();
-        loop {
-            match slots.get_mut(repository) {
-                Some(Slot::Open { session, last_used }) => {
-                    *last_used = Instant::now();
-                    return Claim::Ready(Arc::clone(session));
-                }
-                Some(Slot::Busy) => {
-                    slots = self
-                        .changed
-                        .wait(slots)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-                Some(Slot::Draining(_)) | None => break,
-            }
+    /// Waits while another thread opens or closes `repository`.
+    fn wait_idle<'a>(
+        &self,
+        mut slots: MutexGuard<'a, HashMap<String, Slot>>,
+        repository: &str,
+    ) -> MutexGuard<'a, HashMap<String, Slot>> {
+        while matches!(slots.get(repository), Some(Slot::Busy)) {
+            slots = self
+                .changed
+                .wait(slots)
+                .unwrap_or_else(PoisonError::into_inner);
         }
-        let claim = BusyClaim {
+        slots
+    }
+
+    fn busy(&self, repository: &str) -> BusyClaim<'_> {
+        BusyClaim {
             cache: self,
             repository: repository.to_string(),
+        }
+    }
+
+    /// Finds `repository`'s slot: the open session, or a claim to open or restart it. A faulted
+    /// open session is retired first.
+    fn claim(&self, repository: &str) -> Claim<'_> {
+        let mut slots = self.wait_idle(self.lock(), repository);
+        let Some(slot) = slots.get_mut(repository) else {
+            slots.insert(repository.to_string(), Slot::Busy);
+            return Claim::Open(self.busy(repository));
         };
-        match slots.insert(repository.to_string(), Slot::Busy) {
-            Some(Slot::Draining(session)) => Claim::Drain(claim, session),
-            _ => Claim::Open(claim),
+        if let Slot::Open { session, last_used } = slot {
+            if !session.is_faulted() {
+                *last_used = Instant::now();
+                return Claim::Ready(Arc::clone(session));
+            }
+            *slot = Slot::Retired(Arc::clone(session));
+        }
+        match slot.take_free() {
+            Some(session) => Claim::Restart(self.busy(repository), session),
+            None => Claim::Unavailable(close_pending(repository)),
         }
     }
 
@@ -341,54 +432,51 @@ impl SzSessionCache {
             .open()
     }
 
-    /// Closes one session to free a cap slot: draining ones first, then the least recently used
-    /// idle one. `false` when none could be closed.
+    /// Closes one session to free a cap slot: the least recently used idle one, else a free
+    /// retired one. `false` when none could be closed.
     fn make_room(&self) -> SzResult<bool> {
         let mut tried = HashSet::new();
         while let Some((claim, session)) = self.take_next(&mut tried, Some(Instant::now())) {
             match claim.close(session) {
                 CloseOutcome::Closed => return Ok(true),
-                CloseOutcome::Draining(_) => {}
+                CloseOutcome::Retired => {}
                 CloseOutcome::Failed(error) => return Err(error),
             }
         }
         Ok(false)
     }
 
-    /// Claims the first session in the close order ([`Slot::close_order`]) not yet `tried`, and
-    /// takes it out of its slot to close.
+    /// Claims the first free session in the close order ([`Slot::close_order`]) not yet `tried`,
+    /// and takes it out of its slot to close.
     fn take_next(
         &self,
         tried: &mut HashSet<String>,
         used_by: Option<Instant>,
     ) -> Option<(BusyClaim<'_>, SzSessionCore)> {
         let mut slots = self.lock();
-        let (_, repository) = slots
-            .iter()
-            .filter(|(repository, _)| !tried.contains(*repository))
-            .filter_map(|(repository, slot)| Some((slot.close_order(used_by)?, repository)))
-            .min()?;
-        let repository = repository.clone();
-        tried.insert(repository.clone());
-        let slot = slots.get_mut(&repository)?;
-        let session = match std::mem::replace(slot, Slot::Busy) {
-            Slot::Draining(session) => session,
-            // Nobody else holds it (close_order) and clones happen only under this lock.
-            Slot::Open { session, last_used } => match Arc::try_unwrap(session) {
-                Ok(session) => session,
-                Err(session) => {
-                    *slot = Slot::Open { session, last_used };
-                    return None;
-                }
-            },
-            Slot::Busy => return None,
-        };
-        Some((
-            BusyClaim {
-                cache: self,
-                repository,
-            },
-            session,
-        ))
+        loop {
+            let (_, repository) = slots
+                .iter()
+                .filter(|(repository, _)| !tried.contains(*repository))
+                .filter_map(|(repository, slot)| Some((slot.close_order(used_by)?, repository)))
+                .min()?;
+            let repository = repository.clone();
+            tried.insert(repository.clone());
+            if let Some(session) = slots.get_mut(&repository).and_then(Slot::take_free) {
+                return Some((self.busy(&repository), session));
+            }
+        }
     }
+}
+
+/// The fail-fast error of a repository whose retired session cannot be closed yet.
+fn close_pending(repository: &str) -> SzError {
+    SzError::Retryable(ErrorContext::with_code(
+        format!(
+            "SzSessionCache: session [{repository}] is being shed and is still held or in a call; \
+             retry once it is released"
+        ),
+        CLOSE_PENDING,
+        SzComponent::Session,
+    ))
 }

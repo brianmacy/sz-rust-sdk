@@ -194,11 +194,15 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
 - **Session cache (farms).** `SzSessionCache::new(env, settings_provider, idle)` serves a process
   that can be asked for any repository: `get(repository)` opens the session on first use and hands
   every caller the same `Arc`; at `PIPELINE.MAX_CONCURRENT_SESSIONS` it closes the least recently
-  used idle session (nobody else holds its `Arc`) and retries once, else returns
-  `SessionCapReached`; `trim_idle()` closes sessions idle past the limit (no background thread).
-  The settings provider supplies each repository's settings and credentials on open; the cache
-  stores none. A close that times out (SENZ9833) keeps the session draining, never handed out, and
-  closes it again on the next pass. See `examples/initialization/session_cache.rs`.
+  used idle session and retries once, else returns `SessionCapReached`; `trim_idle()` closes
+  sessions idle past the limit (no background thread). A session is busy, never closed, while its
+  `Arc` is held elsewhere or a call on it runs (`session.calls_in_flight()`, counted by the SDK
+  across derived engines). A faulted session (`session.is_faulted()`, set when a call returns
+  SENZ9824) is restarted by the next `get`; `invalidate(repository)` sheds one on demand. A shed
+  session that is still busy is retired: never handed out, closed by the first pass that finds it
+  free; a `get` of it meanwhile fails fast (`Retryable`, SENZ9833). The settings provider supplies
+  each repository's settings and credentials on open; the cache stores none. See
+  `examples/initialization/session_cache.rs`.
 - **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
   `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
 
