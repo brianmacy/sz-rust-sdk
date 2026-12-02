@@ -246,13 +246,19 @@ impl ExampleEnvironment {
         instance_name: &str,
         verbose: bool,
     ) -> SzResult<std::sync::Arc<SzEnvironmentCore>> {
-        let settings = Self::get_configuration()?;
+        let settings = Self::runtime_settings()?;
         SzEnvironmentCore::get_instance(instance_name, &settings, verbose)
     }
 
-    /// The runtime settings: `SENZING_ENGINE_CONFIGURATION_JSON`'s runtime groups when set,
-    /// otherwise the detected installation's `PIPELINE` paths.
-    fn get_configuration() -> SzResult<String> {
+    /// The runtime settings [`initialize`](Self::initialize) uses:
+    /// `SENZING_ENGINE_CONFIGURATION_JSON`'s runtime groups when set, otherwise the detected
+    /// installation's `PIPELINE` paths. A test that needs another runtime setting (such as
+    /// `PIPELINE.SESSION_CLOSE_TIMEOUT_MS`) adds it to these.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SzError` if `SENZING_ENGINE_CONFIGURATION_JSON` is set but unusable.
+    pub fn runtime_settings() -> SzResult<String> {
         if let Ok(config) = std::env::var("SENZING_ENGINE_CONFIGURATION_JSON") {
             if !config.contains("CONNECTION") {
                 return Err(SzError::configuration(

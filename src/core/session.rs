@@ -95,18 +95,30 @@ impl SzSessionCore {
     ///
     /// # Errors
     ///
+    /// [`SzSessionCloseError::error`] is:
+    /// - [`SzError::Retryable`] when a call was still in flight at the timeout (SENZ9833): the
+    ///   session stays open, faulted (it refuses every call) and holding its slot, and nothing
+    ///   closes it when that call returns. It comes back in
+    ///   [`SzSessionCloseError::into_session`]: close it again (dropping it closes it again too;
+    ///   so does the environment's destroy).
     /// - [`SzError::CloseInCall`] from inside a call on this session (such as a log callback): the
     ///   session closes when that call exits.
-    /// - [`SzError::SessionFaulted`] when a call was still in flight at the timeout (SENZ9833):
-    ///   the session stays faulted and keeps its slot.
     /// - [`SzError::SessionClosed`] when the session was already closed, e.g. by the environment's
     ///   destroy.
-    pub fn close(self) -> SzResult<()> {
+    ///
+    /// Only SENZ9833 returns the session. `?` into an [`SzError`] drops it, which closes it again.
+    pub fn close(self) -> Result<(), SzSessionCloseError> {
         // Drop must not close a second time.
         let this = ManuallyDrop::new(self);
         // SAFETY: plain value call; a stale handle fails cleanly with SENZ9818.
         let return_code = unsafe { crate::ffi::SzSession_close(this.session.handle) };
-        this.session.check(return_code, SzComponent::Session)
+        this.session
+            .check(return_code, SzComponent::Session)
+            .map_err(|error| {
+                let session = (error.error_code() == Some(CLOSE_TIMED_OUT))
+                    .then(|| ManuallyDrop::into_inner(this));
+                SzSessionCloseError { error, session }
+            })
     }
 
     /// Resets the session's workload statistics (see [`SzEngine::get_stats`]).
@@ -114,6 +126,57 @@ impl SzSessionCore {
         // SAFETY: plain value call.
         let return_code = unsafe { crate::ffi::SzSession_resetStats(self.session.handle) };
         self.session.check(return_code, SzComponent::Session)
+    }
+}
+
+/// SENZ9833: the close timed out with a call still in flight; the session stays open, faulted.
+const CLOSE_TIMED_OUT: i64 = 9833;
+
+/// The error of [`SzSessionCore::close`]: the native failure, and the session when it is still
+/// open.
+///
+/// A close that timed out with a call still in flight (SENZ9833) leaves the session open and
+/// faulted until a later close completes it, so the session comes back here: retry with
+/// `err.into_session().map(SzSessionCore::close)`. Every other failure consumed it.
+#[derive(Debug)]
+pub struct SzSessionCloseError {
+    error: SzError,
+    session: Option<SzSessionCore>,
+}
+
+impl SzSessionCloseError {
+    /// The native failure.
+    pub fn error(&self) -> &SzError {
+        &self.error
+    }
+
+    /// The session, still open, when the close timed out (SENZ9833); `None` otherwise.
+    pub fn into_session(self) -> Option<SzSessionCore> {
+        self.session
+    }
+
+    /// The native failure and the session, when it is still open.
+    pub fn into_parts(self) -> (SzError, Option<SzSessionCore>) {
+        (self.error, self.session)
+    }
+}
+
+impl std::fmt::Display for SzSessionCloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for SzSessionCloseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// The native failure; a session still open is dropped, which closes it again.
+impl From<SzSessionCloseError> for SzError {
+    fn from(err: SzSessionCloseError) -> Self {
+        err.error
     }
 }
 

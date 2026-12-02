@@ -179,7 +179,9 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
 - **Ownership.** The session owns what is derived from it, and nothing derived keeps it alive:
   engines, config managers and diagnostics hold only the session handle. Dropping the session
   closes it at once; calls through objects derived from it then fail with
-  `SzError::SessionClosed`. `session.close()` does the same and returns the native result.
+  `SzError::SessionClosed`. `session.close()` does the same and returns the native result; when a
+  call outlived the close timeout (SENZ9833, `Retryable`) the error gives the session back
+  (`into_session()`) so the close can be retried.
 - **Config per session.** `session_builder().config_id(id)` opens a session on a registered config
   other than the repository default; `session.reinitialize(id)` switches one session in place
   without touching the others; `session.get_active_config_id()` returns the one it runs.
@@ -188,7 +190,7 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
 - **Errors.** `SessionClosed` (SENZ9818), `SessionCapReached` (SENZ9819, past
   `PIPELINE.MAX_CONCURRENT_SESSIONS`), `CloseInCall` (SENZ9820: close or drop inside a call on the
   same session, such as a log callback; the session closes when that call exits) and
-  `SessionFaulted` (SENZ9824/9833).
+  `SessionFaulted` (SENZ9824); SENZ9832/9833 are `Retryable`.
 - **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
   `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
 

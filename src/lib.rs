@@ -72,7 +72,7 @@ pub mod helpers;
 // Public API from core module
 pub use core::SenzingGuard;
 pub use core::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
-pub use core::{SzSessionBuilder, SzSessionCore};
+pub use core::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
 pub use core::{export_datastore_snapshot, import_datastore_snapshot};
 pub use error::*;
 pub use flags::*;
@@ -91,7 +91,7 @@ pub use types::*;
 pub mod prelude {
     pub use crate::core::SenzingGuard;
     pub use crate::core::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
-    pub use crate::core::{SzSessionBuilder, SzSessionCore};
+    pub use crate::core::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
     pub use crate::core::{export_datastore_snapshot, import_datastore_snapshot};
     pub use crate::error::*;
     pub use crate::flags::*;

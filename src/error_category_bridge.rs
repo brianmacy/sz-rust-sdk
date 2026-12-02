@@ -156,20 +156,44 @@ mod tests {
         ));
     }
 
-    /// Every category libSz lists resolves to a specific variant (its own or an ancestor's); only
-    /// the root itself is `Unknown`.
+    /// The categories this crate deliberately maps to an ancestor's variant, and that ancestor
+    /// (`tests/data/error_categories_mapped_by_parent.yaml`).
+    fn mapped_by_parent() -> HashMap<&'static str, &'static str> {
+        include_str!("../tests/data/error_categories_mapped_by_parent.yaml")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let (category, mapped) = line.split_once(':').expect("`Category: Mapped`");
+                (category.trim(), mapped.trim())
+            })
+            .collect()
+    }
+
+    /// Every category libSz lists has a variant of its own name, except those the data file
+    /// maps to an ancestor's; those map exactly to the ancestor it names. A category in neither
+    /// set (new in libSz, or a variant removed here) fails.
     #[test]
-    fn every_libsz_category_resolves_to_a_known_variant() {
-        let listed: Vec<&String> = parents().keys().collect();
+    fn every_libsz_category_has_its_own_variant_or_a_listed_parent_mapping() {
+        let by_parent = mapped_by_parent();
+        let listed: Vec<&str> = parents().keys().map(String::as_str).collect();
         assert!(listed.len() > 1, "libSz lists no error categories");
-        for name in listed {
-            let error = map_category(name, ctx());
-            assert_eq!(
-                matches!(error, SzError::Unknown(_)),
-                name == ROOT,
-                "{name} -> {error:?}"
-            );
+        for name in &listed {
             assert_eq!(chain(name).last(), Some(&ROOT), "{name}");
+            match by_parent.get(name) {
+                None => assert!(variant(name).is_some(), "{name} has no SzError variant"),
+                Some(mapped) => {
+                    assert!(
+                        variant(name).is_none(),
+                        "{name} has a variant: drop its data entry"
+                    );
+                    let nearest = chain(name).into_iter().find(|c| variant(c).is_some());
+                    assert_eq!(nearest, Some(*mapped), "{name}");
+                }
+            }
+        }
+        for name in by_parent.keys() {
+            assert!(listed.contains(name), "{name} is not a libSz category");
         }
     }
 

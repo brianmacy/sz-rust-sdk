@@ -16,7 +16,11 @@ No error table is generated or checked in any more: `src/error_category_generate
 category (`SzError_getCategory`) and each category's parent (`SzError_getCategories`,
 `libSzError.h`); `src/error_category_bridge.rs` maps a name to its `SzError` variant, else to its
 nearest ancestor's (`SzCloseTimedOutError` has no variant: it is `Retryable`). The test
-`every_libsz_category_resolves_to_a_known_variant` fails if a listed category maps only to the root.
+`every_libsz_category_has_its_own_variant_or_a_listed_parent_mapping` fails unless every listed
+category has a variant of its own name, or an entry in
+`tests/data/error_categories_mapped_by_parent.yaml` naming the ancestor it maps to (today
+`SzDestroyIncompleteError` and `SzCloseTimedOutError`). A new libSz category therefore fails the
+test until it gets a variant or an entry: a runtime fallback, a CI decision.
 
 ### build.rs
 

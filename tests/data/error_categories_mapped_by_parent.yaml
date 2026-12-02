@@ -1,0 +1,10 @@
+# The libSz error categories (SzError_getCategories) this SDK has no SzError variant of its own
+# for, each with the category whose variant it raises instead: its nearest ancestor that has one.
+# Every other category libSz lists must have a variant of its own name: the error_category_bridge
+# tests fail on a category in neither set, so a new libSz category needs a decision here or a
+# variant. Format: one `Category: MappedCategory` per line.
+
+# SENZ9832: call destroy again.
+SzDestroyIncompleteError: SzRetryableError
+# SENZ9833: close the session again (SzSessionCore::close returns it).
+SzCloseTimedOutError: SzRetryableError

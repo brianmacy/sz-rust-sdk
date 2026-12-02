@@ -133,7 +133,7 @@ fn explicit_close_returns_native_result() -> SzResult<()> {
 
     let survivor = ExampleEnvironment::open_session(&env, "explicit-close-2")?;
     env.destroy()?;
-    let after_destroy = survivor.close();
+    let after_destroy = survivor.close().map_err(SzError::from);
     assert!(is_session_closed(&after_destroy), "{after_destroy:?}");
     Ok(())
 }
@@ -205,7 +205,7 @@ fn close_and_drop_inside_log_callback() -> SzResult<()> {
             };
             probe.fired_for = record.session().map(|s| s.into_owned());
             if explicit {
-                probe.close_result = Some(session.close());
+                probe.close_result = Some(session.close().map_err(SzError::from));
             } else {
                 drop(session);
             }

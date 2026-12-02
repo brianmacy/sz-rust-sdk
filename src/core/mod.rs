@@ -22,5 +22,5 @@ pub mod environment;
 // Public API: SzEnvironmentCore and SenzingGuard
 pub use environment::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
 pub use guard::SenzingGuard;
-pub use session::{SzSessionBuilder, SzSessionCore};
+pub use session::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
 pub use snapshot::{export_datastore_snapshot, import_datastore_snapshot};

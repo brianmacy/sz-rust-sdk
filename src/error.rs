@@ -1730,7 +1730,7 @@ impl SzError {
         let error_msg = Self::get_last_exception_message(component, error_code);
         let ctx = ErrorContext::with_code(error_msg, error_code, component);
 
-        // Use generated error mapping (every error code in szerrors.json)
+        // libSz names the code's category; it maps to the variant of that name or its nearest ancestor's
         crate::error_category_bridge::map_error_code(error_code, ctx)
     }
 
