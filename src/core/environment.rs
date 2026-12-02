@@ -201,7 +201,7 @@ impl Drop for LifecycleScope {
 
 /// Refuses a lifecycle call made from a log callback while this thread runs a native environment
 /// init or destroy: the singleton lock is held by this same thread, so waiting would never end.
-/// Native refuses the same re-entry with SENZ9820 (R71); the SDK must answer before its own lock.
+/// Native refuses the same re-entry with SENZ9820; the SDK must answer before its own lock.
 fn refuse_lifecycle_reentry(operation: &str) -> SzResult<()> {
     if IN_LIFECYCLE.with(std::cell::Cell::get) {
         return Err(SzError::CloseInCall(crate::error::ErrorContext::with_code(

@@ -1,6 +1,6 @@
 //! A log callback that re-enters the environment lifecycle (`destroy`, `get_instance`,
 //! `get_existing_instance`) on the thread that is running it gets `CloseInCall`, never a hang
-//! (native R71 refuses the re-entry; the SDK must not block on its own singleton lock first).
+//! (native refuses the re-entry; the SDK must not block on its own singleton lock first).
 //!
 //! Its own test binary: a regression would leave the singleton lock held forever, which would hang
 //! every later test in the same process.

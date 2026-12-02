@@ -34,7 +34,7 @@ fn engine_errors_after_session_drop() -> SzResult<()> {
 
 /// Each session is its own repository with its own config: the same records loaded into two
 /// sessions resolve exactly as they do in a baseline repository loaded alone (byte for byte), and
-/// a data source that only B's config has is refused by A (Task 16's TwoSessionsEndToEnd).
+/// a data source that only B's config has is refused by A.
 #[test]
 #[serial]
 fn two_sessions_isolated() -> SzResult<()> {
@@ -238,7 +238,7 @@ fn session_builder_requires_name_and_settings() -> SzResult<()> {
     ExampleEnvironment::cleanup(env)
 }
 
-/// R64: the diagnostic purges only the repository it names (`repositoryId` from
+/// The diagnostic purges only the repository it names (`repositoryId` from
 /// `get_repository_info`); another ID is refused before anything is deleted (SENZ9825).
 #[test]
 #[serial]
