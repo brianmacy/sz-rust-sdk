@@ -2,7 +2,8 @@
 //!
 //! Ownership rule (spec §5): the session owns everything derived from it, and nothing derived
 //! keeps it alive. Engines, config managers and diagnostics hold only a [`SessionRef`] (the `u64`
-//! session handle plus the name, for errors): no `Arc`, no `Weak`. When the session closes, every
+//! session handle, the name for errors, and the SDK's call tracking): no `Arc` or `Weak` of the
+//! session. When the session closes, every
 //! native call through a derived object fails with [`SzError::SessionClosed`]; the native layer
 //! validates the handle's {slot, generation} on every call, so a dead handle never reaches another
 //! session.
@@ -13,18 +14,77 @@ use crate::traits::{SzConfigManager, SzDiagnostic, SzEngine, SzEnvironment, SzSe
 use crate::types::ConfigId;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// What the SDK tracks of a session, shared by the session and every object derived from it.
+/// Read by [`SzSessionCache`](crate::SzSessionCache) to tell a busy or faulted session.
+#[derive(Debug, Default)]
+pub(crate) struct SessionTracking {
+    /// Native calls on the session running now, through any derived object.
+    in_flight: AtomicUsize,
+    /// A call on the session returned SENZ9824: native refuses every call until it is closed.
+    faulted: AtomicBool,
+}
 
 /// The native session handle and the session's name, as every derived object holds them.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionRef {
     pub(crate) handle: u64,
     pub(crate) name: Arc<str>,
+    tracking: Arc<SessionTracking>,
+}
+
+/// The handle of one native call on a session: the call counts as in flight until this drops.
+/// Pass `*session.call()` as the call's handle argument; the guard is a temporary of that
+/// statement, so it drops after the native call returns.
+pub(crate) struct InFlight<'a> {
+    handle: u64,
+    tracking: &'a SessionTracking,
+}
+
+impl std::ops::Deref for InFlight<'_> {
+    type Target = u64;
+
+    fn deref(&self) -> &u64 {
+        &self.handle
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.tracking.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SessionRef {
+    fn new(handle: u64, name: String) -> Self {
+        Self {
+            handle,
+            name: Arc::from(name),
+            tracking: Arc::default(),
+        }
+    }
+
+    /// The handle for one native call, counting the call in flight until the guard drops.
+    pub(crate) fn call(&self) -> InFlight<'_> {
+        self.tracking.in_flight.fetch_add(1, Ordering::SeqCst);
+        InFlight {
+            handle: self.handle,
+            tracking: &self.tracking,
+        }
+    }
+
+    /// Names the session in a call's error, and records a fault (SENZ9824).
+    fn observe(&self, error: SzError) -> SzError {
+        if matches!(error, SzError::SessionFaulted(_)) {
+            self.tracking.faulted.store(true, Ordering::SeqCst);
+        }
+        error.in_session(&self.name)
+    }
+
     /// `Ok` for a zero return code; otherwise the last native exception, naming the session.
     pub(crate) fn check(&self, return_code: i64, component: SzComponent) -> SzResult<()> {
-        check_rc(return_code, component).map_err(|e| e.in_session(&self.name))
+        check_rc(return_code, component).map_err(|e| self.observe(e))
     }
 
     /// Takes a string result of a call on this session.
@@ -33,7 +93,7 @@ impl SessionRef {
         result: crate::ffi::SzStringResult,
         component: SzComponent,
     ) -> SzResult<String> {
-        crate::ffi::helpers::take_string(result, component).map_err(|e| e.in_session(&self.name))
+        crate::ffi::helpers::take_string(result, component).map_err(|e| self.observe(e))
     }
 
     /// Takes an integer result of a call on this session.
@@ -42,7 +102,7 @@ impl SessionRef {
         result: crate::ffi::SzInt64Result,
         component: SzComponent,
     ) -> SzResult<i64> {
-        crate::ffi::helpers::take_i64(result, component).map_err(|e| e.in_session(&self.name))
+        crate::ffi::helpers::take_i64(result, component).map_err(|e| self.observe(e))
     }
 
     /// Takes a handle result of a call on this session.
@@ -51,7 +111,7 @@ impl SessionRef {
         result: crate::ffi::SzHandleResult,
         component: SzComponent,
     ) -> SzResult<u64> {
-        crate::ffi::helpers::take_handle(result, component).map_err(|e| e.in_session(&self.name))
+        crate::ffi::helpers::take_handle(result, component).map_err(|e| self.observe(e))
     }
 }
 
@@ -87,6 +147,19 @@ pub struct SzSessionCore {
 }
 
 impl SzSessionCore {
+    /// How many native calls on this session are running now, through the session or any engine,
+    /// config manager or diagnostic derived from it. A cache must not close a session with calls
+    /// in flight: the close would drain them for up to `PIPELINE.SESSION_CLOSE_TIMEOUT_MS`.
+    pub fn calls_in_flight(&self) -> usize {
+        self.session.tracking.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// True once a call on this session returned [`SzError::SessionFaulted`] (SENZ9824): native
+    /// refuses every call on it until it is closed. Restart it: close it, then open it again.
+    pub fn is_faulted(&self) -> bool {
+        self.session.tracking.faulted.load(Ordering::SeqCst)
+    }
+
     /// Closes the session and returns the native result.
     ///
     /// The native close refuses new calls, drains the calls in flight (bounded by
@@ -124,7 +197,7 @@ impl SzSessionCore {
     /// Resets the session's workload statistics (see [`SzEngine::get_stats`]).
     pub fn reset_stats(&self) -> SzResult<()> {
         // SAFETY: plain value call.
-        let return_code = unsafe { crate::ffi::SzSession_resetStats(self.session.handle) };
+        let return_code = unsafe { crate::ffi::SzSession_resetStats(*self.session.call()) };
         self.session.check(return_code, SzComponent::Session)
     }
 }
@@ -230,15 +303,16 @@ impl SzSession for SzSessionCore {
     fn get_active_config_id(&self) -> SzResult<ConfigId> {
         let mut config_id: i64 = 0;
         // SAFETY: the out-parameter is a live i64.
-        let return_code =
-            unsafe { crate::ffi::SzSession_getActiveConfigID(self.session.handle, &mut config_id) };
+        let return_code = unsafe {
+            crate::ffi::SzSession_getActiveConfigID(*self.session.call(), &mut config_id)
+        };
         self.session.check(return_code, SzComponent::Session)?;
         Ok(config_id)
     }
 
     fn reinitialize(&self, config_id: ConfigId) -> SzResult<()> {
         // SAFETY: plain value call.
-        let return_code = unsafe { crate::ffi::SzSession_reinit(self.session.handle, config_id) };
+        let return_code = unsafe { crate::ffi::SzSession_reinit(*self.session.call(), config_id) };
         self.session.check(return_code, SzComponent::Session)
     }
 }
@@ -353,10 +427,7 @@ impl<'a> SzSessionBuilder<'a> {
         };
         check_rc(return_code, SzComponent::Session).map_err(|e| e.in_session(&name))?;
         Ok(SzSessionCore {
-            session: SessionRef {
-                handle,
-                name: Arc::from(name),
-            },
+            session: SessionRef::new(handle, name),
         })
     }
 }

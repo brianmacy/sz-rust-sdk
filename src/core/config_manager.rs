@@ -31,20 +31,21 @@ impl SzConfigManager for SzConfigManagerCore {
     fn create_config_from_id(&self, config_id: ConfigId) -> SzResult<Box<dyn SzConfig>> {
         // SAFETY: plain value call.
         let result =
-            unsafe { crate::ffi::SzConfigManager_getConfig(self.session.handle, config_id) };
+            unsafe { crate::ffi::SzConfigManager_getConfig(*self.session.call(), config_id) };
         let definition = self.session.string(result, CONFIG_MGR)?;
         Ok(Box::new(super::config::SzConfigCore::load(&definition)?))
     }
 
     fn get_config_registry(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        let result = unsafe { crate::ffi::SzConfigManager_getConfigRegistry(self.session.handle) };
+        let result = unsafe { crate::ffi::SzConfigManager_getConfigRegistry(*self.session.call()) };
         self.session.string(result, CONFIG_MGR)
     }
 
     fn get_default_config_id(&self) -> SzResult<ConfigId> {
         // SAFETY: plain value call.
-        let result = unsafe { crate::ffi::SzConfigManager_getDefaultConfigID(self.session.handle) };
+        let result =
+            unsafe { crate::ffi::SzConfigManager_getDefaultConfigID(*self.session.call()) };
         self.session.int(result, CONFIG_MGR)
     }
 
@@ -58,7 +59,7 @@ impl SzConfigManager for SzConfigManagerCore {
         // SAFETY: NUL-terminated strings alive for the call.
         let result = unsafe {
             crate::ffi::SzConfigManager_registerConfig(
-                self.session.handle,
+                *self.session.call(),
                 definition.as_ptr(),
                 comment.as_ptr(),
             )
@@ -74,7 +75,7 @@ impl SzConfigManager for SzConfigManagerCore {
         // SAFETY: plain value call.
         let return_code = unsafe {
             crate::ffi::SzConfigManager_replaceDefaultConfigID(
-                self.session.handle,
+                *self.session.call(),
                 current_default_config_id,
                 new_default_config_id,
             )
@@ -95,7 +96,7 @@ impl SzConfigManager for SzConfigManagerCore {
     fn set_default_config_id(&self, config_id: ConfigId) -> SzResult<()> {
         // SAFETY: plain value call.
         let return_code = unsafe {
-            crate::ffi::SzConfigManager_setDefaultConfigID(self.session.handle, config_id)
+            crate::ffi::SzConfigManager_setDefaultConfigID(*self.session.call(), config_id)
         };
         self.session.check(return_code, CONFIG_MGR)
     }
@@ -105,7 +106,7 @@ impl SzConfigManager for SzConfigManagerCore {
         // SAFETY: NUL-terminated string alive for the call.
         let return_code = unsafe {
             crate::ffi::SzConfigManager_checkConfigForProcess(
-                self.session.handle,
+                *self.session.call(),
                 definition.as_ptr(),
             )
         };

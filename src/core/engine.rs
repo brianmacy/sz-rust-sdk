@@ -1,6 +1,6 @@
 //! Core implementation of SzEngine trait over the v5 session-handle C API (`libSzEngine.h`).
 
-use super::session::SessionRef;
+use super::session::{InFlight, SessionRef};
 use crate::{
     error::{SzComponent, SzError, SzResult},
     ffi::helpers::str_to_c_string,
@@ -26,8 +26,9 @@ impl SzEngineCore {
         Self { session }
     }
 
-    fn h(&self) -> u64 {
-        self.session.handle
+    /// The handle for one native call (counted in flight until the statement ends).
+    fn h(&self) -> InFlight<'_> {
+        self.session.call()
     }
 
     fn string(&self, result: crate::ffi::SzStringResult) -> SzResult<JsonString> {
@@ -73,13 +74,13 @@ fn bits(flags: Option<SzFlags>, default: SzFlags) -> i64 {
 impl SzEngine for SzEngineCore {
     fn prime_engine(&self) -> SzResult<()> {
         // SAFETY: plain value call.
-        let return_code = unsafe { crate::ffi::SzEngine_primeEngine(self.h()) };
+        let return_code = unsafe { crate::ffi::SzEngine_primeEngine(*self.h()) };
         self.session.check(return_code, ENGINE)
     }
 
     fn get_stats(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        self.string(unsafe { crate::ffi::SzEngine_getStats(self.h()) })
+        self.string(unsafe { crate::ffi::SzEngine_getStats(*self.h()) })
     }
 
     /// Without [`SzFlags::WITH_INFO`] native builds no info document and the result is
@@ -98,7 +99,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_addRecord(
-                self.h(),
+                *self.h(),
                 data_source.as_ptr(),
                 record.as_ptr(),
                 definition.as_ptr(),
@@ -116,7 +117,7 @@ impl SzEngine for SzEngineCore {
         let flags = bits(flags, SzFlags::RECORD_DEFAULT_FLAGS);
         // SAFETY: NUL-terminated string alive for the call.
         self.string(unsafe {
-            crate::ffi::SzEngine_getRecordPreview(self.h(), definition.as_ptr(), flags)
+            crate::ffi::SzEngine_getRecordPreview(*self.h(), definition.as_ptr(), flags)
         })
     }
 
@@ -132,7 +133,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_deleteRecord(
-                self.h(),
+                *self.h(),
                 data_source.as_ptr(),
                 record.as_ptr(),
                 flags,
@@ -152,7 +153,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_reevaluateRecord(
-                self.h(),
+                *self.h(),
                 data_source.as_ptr(),
                 record.as_ptr(),
                 flags,
@@ -167,7 +168,7 @@ impl SzEngine for SzEngineCore {
     ) -> SzResult<JsonString> {
         let flags = bits(flags, SzFlags::REEVALUATE_ENTITY_DEFAULT_FLAGS);
         // SAFETY: plain value call.
-        self.string(unsafe { crate::ffi::SzEngine_reevaluateEntity(self.h(), entity_id, flags) })
+        self.string(unsafe { crate::ffi::SzEngine_reevaluateEntity(*self.h(), entity_id, flags) })
     }
 
     fn search_by_attributes(
@@ -182,7 +183,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings (or null: the default profile) alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_searchByAttributes(
-                self.h(),
+                *self.h(),
                 attributes.as_ptr(),
                 ptr_or_null(&profile),
                 flags,
@@ -203,7 +204,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings (or null: the default profile) alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_whySearch(
-                self.h(),
+                *self.h(),
                 attributes.as_ptr(),
                 entity_id,
                 ptr_or_null(&profile),
@@ -217,7 +218,7 @@ impl SzEngine for SzEngineCore {
         match entity_ref {
             EntityRef::Id(entity_id) => self.string(unsafe {
                 // SAFETY: plain value call.
-                crate::ffi::SzEngine_getEntityByEntityID(self.h(), entity_id, flags)
+                crate::ffi::SzEngine_getEntityByEntityID(*self.h(), entity_id, flags)
             }),
             EntityRef::Record {
                 data_source,
@@ -228,7 +229,7 @@ impl SzEngine for SzEngineCore {
                 // SAFETY: NUL-terminated strings alive for the call.
                 self.string(unsafe {
                     crate::ffi::SzEngine_getEntityByRecordID(
-                        self.h(),
+                        *self.h(),
                         data_source.as_ptr(),
                         record.as_ptr(),
                         flags,
@@ -249,7 +250,7 @@ impl SzEngine for SzEngineCore {
         let flags = bits(flags, SzFlags::RECORD_DEFAULT_FLAGS);
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
-            crate::ffi::SzEngine_getRecord(self.h(), data_source.as_ptr(), record.as_ptr(), flags)
+            crate::ffi::SzEngine_getRecord(*self.h(), data_source.as_ptr(), record.as_ptr(), flags)
         })
     }
 
@@ -262,7 +263,7 @@ impl SzEngine for SzEngineCore {
         match entity_ref {
             EntityRef::Id(entity_id) => self.string(unsafe {
                 // SAFETY: plain value call.
-                crate::ffi::SzEngine_findInterestingEntitiesByEntityID(self.h(), entity_id, flags)
+                crate::ffi::SzEngine_findInterestingEntitiesByEntityID(*self.h(), entity_id, flags)
             }),
             EntityRef::Record {
                 data_source,
@@ -273,7 +274,7 @@ impl SzEngine for SzEngineCore {
                 // SAFETY: NUL-terminated strings alive for the call.
                 self.string(unsafe {
                     crate::ffi::SzEngine_findInterestingEntitiesByRecordID(
-                        self.h(),
+                        *self.h(),
                         data_source.as_ptr(),
                         record.as_ptr(),
                         flags,
@@ -302,7 +303,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings (or null) alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_findPathByEntityID(
-                self.h(),
+                *self.h(),
                 start_entity_id,
                 end_entity_id,
                 max_degrees,
@@ -336,7 +337,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings (or null) alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_findPathByRecordID(
-                self.h(),
+                *self.h(),
                 start_ds.as_ptr(),
                 start_id.as_ptr(),
                 end_ds.as_ptr(),
@@ -362,7 +363,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated string alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_findNetworkByEntityID(
-                self.h(),
+                *self.h(),
                 entities.as_ptr(),
                 max_degrees,
                 build_out_degrees,
@@ -385,7 +386,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated string alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_findNetworkByRecordID(
-                self.h(),
+                *self.h(),
                 records.as_ptr(),
                 max_degrees,
                 build_out_degrees,
@@ -404,7 +405,7 @@ impl SzEngine for SzEngineCore {
         let flags = bits(flags, SzFlags::WHY_ENTITIES_DEFAULT_FLAGS);
         // SAFETY: plain value call.
         self.string(unsafe {
-            crate::ffi::SzEngine_whyEntities(self.h(), entity_id1, entity_id2, flags)
+            crate::ffi::SzEngine_whyEntities(*self.h(), entity_id1, entity_id2, flags)
         })
     }
 
@@ -424,7 +425,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_whyRecords(
-                self.h(),
+                *self.h(),
                 ds1.as_ptr(),
                 id1.as_ptr(),
                 ds2.as_ptr(),
@@ -446,7 +447,7 @@ impl SzEngine for SzEngineCore {
         // SAFETY: NUL-terminated strings alive for the call.
         self.string(unsafe {
             crate::ffi::SzEngine_whyRecordInEntity(
-                self.h(),
+                *self.h(),
                 data_source.as_ptr(),
                 record.as_ptr(),
                 flags,
@@ -457,7 +458,7 @@ impl SzEngine for SzEngineCore {
     fn how_entity(&self, entity_id: EntityId, flags: Option<SzFlags>) -> SzResult<JsonString> {
         let flags = bits(flags, SzFlags::HOW_ENTITY_DEFAULT_FLAGS);
         // SAFETY: plain value call.
-        self.string(unsafe { crate::ffi::SzEngine_howEntity(self.h(), entity_id, flags) })
+        self.string(unsafe { crate::ffi::SzEngine_howEntity(*self.h(), entity_id, flags) })
     }
 
     fn get_virtual_entity(
@@ -476,7 +477,7 @@ impl SzEngine for SzEngineCore {
         let flags = bits(flags, SzFlags::VIRTUAL_ENTITY_DEFAULT_FLAGS);
         // SAFETY: NUL-terminated string alive for the call.
         self.string(unsafe {
-            crate::ffi::SzEngine_getVirtualEntity(self.h(), records.as_ptr(), flags)
+            crate::ffi::SzEngine_getVirtualEntity(*self.h(), records.as_ptr(), flags)
         })
     }
 
@@ -489,25 +490,25 @@ impl SzEngine for SzEngineCore {
         let flags = bits(flags, SzFlags::REDO_DEFAULT_FLAGS);
         // SAFETY: NUL-terminated string alive for the call.
         self.string(unsafe {
-            crate::ffi::SzEngine_processRedoRecord(self.h(), redo.as_ptr(), flags)
+            crate::ffi::SzEngine_processRedoRecord(*self.h(), redo.as_ptr(), flags)
         })
     }
 
     fn get_redo_record(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        self.string(unsafe { crate::ffi::SzEngine_getRedoRecord(self.h()) })
+        self.string(unsafe { crate::ffi::SzEngine_getRedoRecord(*self.h()) })
     }
 
     fn count_redo_records(&self) -> SzResult<i64> {
         // SAFETY: plain value call.
-        let result = unsafe { crate::ffi::SzEngine_countRedoRecords(self.h()) };
+        let result = unsafe { crate::ffi::SzEngine_countRedoRecords(*self.h()) };
         self.session.int(result, ENGINE)
     }
 
     fn export_json_entity_report(&self, flags: Option<SzFlags>) -> SzResult<ExportHandle> {
         let flags = flags.unwrap_or_default().bits() as i64;
         // SAFETY: plain value call.
-        let result = unsafe { crate::ffi::SzEngine_exportJSONEntityReport(self.h(), flags) };
+        let result = unsafe { crate::ffi::SzEngine_exportJSONEntityReport(*self.h(), flags) };
         self.session.handle_result(result, ENGINE)
     }
 
@@ -520,20 +521,20 @@ impl SzEngine for SzEngineCore {
         let flags = flags.unwrap_or_default().bits() as i64;
         // SAFETY: NUL-terminated string alive for the call.
         let result = unsafe {
-            crate::ffi::SzEngine_exportCSVEntityReport(self.h(), columns.as_ptr(), flags)
+            crate::ffi::SzEngine_exportCSVEntityReport(*self.h(), columns.as_ptr(), flags)
         };
         self.session.handle_result(result, ENGINE)
     }
 
     fn fetch_next(&self, export_handle: ExportHandle) -> SzResult<JsonString> {
         // SAFETY: plain value call; native rejects a foreign, stale or closed export ID.
-        self.string(unsafe { crate::ffi::SzEngine_fetchNext(self.h(), export_handle) })
+        self.string(unsafe { crate::ffi::SzEngine_fetchNext(*self.h(), export_handle) })
     }
 
     fn close_export_report(&self, export_handle: ExportHandle) -> SzResult<()> {
         // SAFETY: plain value call; native rejects a foreign, stale or closed export ID.
         let return_code =
-            unsafe { crate::ffi::SzEngine_closeExportReport(self.h(), export_handle) };
+            unsafe { crate::ffi::SzEngine_closeExportReport(*self.h(), export_handle) };
         self.session.check(return_code, ENGINE)
     }
 }
