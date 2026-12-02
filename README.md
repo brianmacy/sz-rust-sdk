@@ -181,7 +181,9 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
   closes it at once; calls through objects derived from it then fail with
   `SzError::SessionClosed`. `session.close()` does the same and returns the native result; when a
   call outlived the close timeout (SENZ9833, `Retryable`) the error gives the session back
-  (`into_session()`) so the close can be retried.
+  (`into_session()`) so the close can be retried. Do not `?` that error: the session it carries
+  is dropped, and the drop closes again and waits a second timeout. Keep it and close it once the
+  call returns.
 - **Config per session.** `session_builder().config_id(id)` opens a session on a registered config
   other than the repository default; `session.reinitialize(id)` switches one session in place
   without touching the others; `session.get_active_config_id()` returns the one it runs.
@@ -198,8 +200,9 @@ with its own ER config. The environment keeps only process-level parts (`get_pro
   sessions idle past the limit (no background thread). A session is busy, never closed, while its
   `Arc` is held elsewhere or a call on it runs (`session.calls_in_flight()`, counted by the SDK
   across derived engines). A faulted session (`session.is_faulted()`, set when a call returns
-  SENZ9824) is restarted by the next `get`; `invalidate(repository)` sheds one on demand. A shed
-  session that is still busy is retired: never handed out, closed by the first pass that finds it
+  SENZ9824) is restarted by the next `get`; `invalidate(repository)` sheds one on demand (call it
+  while still holding the failed session's `Arc`). A shed session that is still busy, or whose
+  close timed out, is retired: never handed out, closed by the first pass that finds it
   free; a `get` of it meanwhile fails fast (`Retryable`, SENZ9833). The settings provider supplies
   each repository's settings and credentials on open; the cache stores none. See
   `examples/initialization/session_cache.rs`.
