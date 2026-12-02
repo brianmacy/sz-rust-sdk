@@ -129,7 +129,8 @@ enum CloseOutcome {
 /// read and update the map: the settings provider and every native open and close run outside it,
 /// so a slow open never blocks requests for other repositories. Each repository is marked busy
 /// while one thread opens or closes it, so concurrent gets of one repository wait for that open
-/// instead of opening it twice (which the engine refuses, SENZ9826). The settings provider, and a
+/// instead of opening it twice (a second session would hold its own connections and caches). The
+/// settings provider, and a
 /// log callback during the cache's own open or close, must not call the cache for the repository
 /// being opened or closed: that thread would wait on itself.
 ///
@@ -273,8 +274,8 @@ impl SzSessionCache {
     /// - [`SzError::Retryable`] coded SENZ9833, at once, while `repository`'s retired session is
     ///   still held or in a call.
     /// - [`SzError::EnvironmentDestroyed`] once the environment is destroyed.
-    /// - The settings provider's error, or the native open's (e.g. SENZ9826 when the repository
-    ///   is open in a session outside this cache).
+    /// - The settings provider's error, or the native open's (e.g. SENZ9825 when the repository
+    ///   holds another identity than the settings' `STORE.TENANT_UUID`).
     pub fn get(&self, repository: &str) -> SzResult<Arc<SzSessionCore>> {
         loop {
             if self.env.is_destroyed() {

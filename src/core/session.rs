@@ -413,8 +413,9 @@ impl<'a> SzSessionBuilder<'a> {
     /// [`SzError::BadInput`] without a name or settings; [`SzError::EnvironmentDestroyed`] once
     /// the environment is destroyed; [`SzError::Configuration`] from an environment that does not
     /// own the native environment ([`SzEnvironmentCore::new`](crate::SzEnvironmentCore::new)); [`SzError::SessionCapReached`] past
-    /// `PIPELINE.MAX_CONCURRENT_SESSIONS`; native errors for a name in use (SENZ9823), the same
-    /// repository open twice (SENZ9826) or misplaced settings groups.
+    /// `PIPELINE.MAX_CONCURRENT_SESSIONS`; native errors for a name in use (SENZ9823), a repository
+    /// that holds another identity than `STORE.TENANT_UUID` (SENZ9825) or misplaced settings groups.
+    /// A repository another session already has open opens again (sessions never cross-check).
     #[must_use = "dropping the session closes it at once"]
     pub fn open(self) -> SzResult<SzSessionCore> {
         if self.env.is_destroyed() {

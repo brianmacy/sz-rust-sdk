@@ -544,8 +544,7 @@ fn faulted_session_restarts() -> SzResult<()> {
     Ok(())
 }
 
-/// Many threads getting one repository at once open it once and share the session; none sees
-/// the engine's same-repository refusal (SENZ9826).
+/// Many threads getting one repository at once open it once and share the session.
 #[test]
 #[serial]
 fn concurrent_gets_open_once() -> SzResult<()> {
