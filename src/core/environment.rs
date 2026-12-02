@@ -177,6 +177,45 @@ fn global() -> &'static Mutex<Option<Arc<SzEnvironmentCore>>> {
     GLOBAL_ENVIRONMENT.get_or_init(|| ManuallyDrop::new(Mutex::new(None)))
 }
 
+thread_local! {
+    /// This thread is inside `SzEnvironment_init` or `SzEnvironment_destroy` (holding the singleton
+    /// lock). Native logs on this thread there, so a log callback can re-enter the lifecycle.
+    static IN_LIFECYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks this thread as inside a native environment init or destroy, for its lifetime.
+struct LifecycleScope;
+
+impl LifecycleScope {
+    fn enter() -> Self {
+        IN_LIFECYCLE.with(|flag| flag.set(true));
+        Self
+    }
+}
+
+impl Drop for LifecycleScope {
+    fn drop(&mut self) {
+        IN_LIFECYCLE.with(|flag| flag.set(false));
+    }
+}
+
+/// Refuses a lifecycle call made from a log callback while this thread runs a native environment
+/// init or destroy: the singleton lock is held by this same thread, so waiting would never end.
+/// Native refuses the same re-entry with SENZ9820 (R71); the SDK must answer before its own lock.
+fn refuse_lifecycle_reentry(operation: &str) -> SzResult<()> {
+    if IN_LIFECYCLE.with(std::cell::Cell::get) {
+        return Err(SzError::CloseInCall(crate::error::ErrorContext::with_code(
+            format!(
+                "{operation} from inside the environment init or destroy running on this thread \
+                 (a log callback): refused instead of waiting on it"
+            ),
+            9820,
+            SzComponent::Environment,
+        )));
+    }
+    Ok(())
+}
+
 impl SzEnvironmentCore {
     /// Creates a plain, non-singleton environment value WITHOUT initializing the native
     /// environment.
@@ -273,6 +312,7 @@ impl SzEnvironmentCore {
         ini_params: &str,
         verbose_logging: bool,
     ) -> SzResult<Arc<Self>> {
+        refuse_lifecycle_reentry("SzEnvironmentCore::get_instance")?;
         let mut env_guard = lock(global());
 
         if let Some(existing_env) = env_guard.as_ref()
@@ -294,6 +334,7 @@ impl SzEnvironmentCore {
         let env = Self::with_params(module_name, ini_params, verbose_logging, true);
         let module = str_to_c_string(module_name)?;
         let settings = str_to_c_string(ini_params)?;
+        let _lifecycle = LifecycleScope::enter();
         // SAFETY: NUL-terminated strings alive for the call.
         let return_code = unsafe {
             crate::ffi::SzEnvironment_init(
@@ -314,6 +355,7 @@ impl SzEnvironmentCore {
     ///
     /// `SzError::Unrecoverable` when none was created yet, or it was destroyed.
     pub fn get_existing_instance() -> SzResult<Arc<Self>> {
+        refuse_lifecycle_reentry("SzEnvironmentCore::get_existing_instance")?;
         match lock(global()).as_ref() {
             Some(existing_env) if existing_env.is_destroyed() => Err(SzError::unrecoverable(
                 "SzEnvironmentCore instance has been destroyed",
@@ -325,8 +367,10 @@ impl SzEnvironmentCore {
         }
     }
 
-    /// Gets the global singleton instance if it exists (it may be destroyed).
+    /// Gets the global singleton instance if it exists (it may be destroyed). `None` from a log
+    /// callback while this thread runs the environment's init or destroy.
     pub fn try_get_instance() -> Option<Arc<Self>> {
+        refuse_lifecycle_reentry("SzEnvironmentCore::try_get_instance").ok()?;
         GLOBAL_ENVIRONMENT.get()?.lock().ok()?.as_ref().cloned()
     }
 
@@ -352,10 +396,16 @@ impl SzEnvironmentCore {
     ///
     /// # Errors
     ///
-    /// The native result: SENZ9832 ([`SzError::Retryable`]) when a call was still in flight at
-    /// the deadline (destroy again); [`SzError::CloseInCall`] from inside a call or log callback on this thread. The
-    /// environment is not marked destroyed then.
+    /// - SENZ9832 ([`SzError::Retryable`]) when a call was still in flight at the deadline
+    ///   (destroy again).
+    /// - [`SzError::CloseInCall`] from inside a call on a session, or from a log callback during
+    ///   the environment's init or destroy on this thread: refused at once, never a wait.
+    ///
+    /// The environment is not marked destroyed then.
     pub fn destroy(&self) -> SzResult<()> {
+        // A log callback on the thread already running this init or destroy: refuse before the
+        // singleton lock that thread holds.
+        refuse_lifecycle_reentry("SzEnvironmentCore::destroy")?;
         // Hold the singleton lock across the native destroy and the flag, so `get_instance` can
         // never hand out this environment after its native side is gone (and two destroys cannot
         // both reach native).
@@ -364,6 +414,7 @@ impl SzEnvironmentCore {
             return Ok(());
         }
         if self.owns_native {
+            let _lifecycle = LifecycleScope::enter();
             // SAFETY: plain call; force-closes every open session.
             let return_code = unsafe { crate::ffi::SzEnvironment_destroy() };
             check_rc(return_code, SzComponent::Environment)?;

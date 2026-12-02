@@ -295,7 +295,6 @@ fn rewrite_snapshot_metaphone(path: &std::path::Path, version: Value) -> SzResul
     Ok(())
 }
 
-/// Spec §5: the v5 error codes map to their own `SzError` variants.
 /// A plain `SzEnvironmentCore::new` value does not own the native environment, so it cannot open
 /// sessions: its `destroy` could never close them (spec §5: one environment per process, and
 /// destroy closes everything).
@@ -318,6 +317,7 @@ fn non_owning_environment_refuses_to_open_sessions() -> SzResult<()> {
     ExampleEnvironment::cleanup(env)
 }
 
+/// Spec §5: the v5 error codes map to their own `SzError` variants.
 #[test]
 fn session_error_codes_map_to_session_variants() {
     let component = SzComponent::Session;

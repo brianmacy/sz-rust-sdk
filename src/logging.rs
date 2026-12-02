@@ -52,9 +52,11 @@
 //!   some messages are logged while the engine holds internal locks, so re-entering it can
 //!   deadlock.
 //! - **Do not close or drop a session, or destroy the environment, from a callback.** A callback
-//!   can run inside a call on a session: closing or dropping that session there returns
-//!   [`crate::SzError::CloseInCall`] (a drop defers the close until the call
-//!   exits), and a destroy there would wait on the call it is running in.
+//!   can run inside a call on a session, or inside the environment's init or destroy: native
+//!   refuses the close or destroy there at once with [`crate::SzError::CloseInCall`] instead of
+//!   waiting on the call it runs in (a dropped session closes when that call exits; a refused
+//!   destroy changes nothing). The SDK's lifecycle calls (`get_instance`, `get_existing_instance`,
+//!   `destroy`) give the same error from a callback during the init or destroy on that thread.
 //! - Messages logged while a callback runs on a thread (by the callback, or by Senzing functions
 //!   it calls) are not delivered to any callback again; a stream default output still receives
 //!   them.
@@ -681,7 +683,8 @@ impl SzLogRegistration {
     ///
     /// # Errors
     ///
-    /// * `SzError::Unrecoverable` - process exit in progress
+    /// * `SzError::BadInput` - native returned -1 (the handle is not registered, or the level is
+    ///   out of range); neither happens for a live registration and an [`SzLogLevel`]
     pub fn set_level(&self, min_level: SzLogLevel) -> SzResult<()> {
         crate::core::logging::set_callback_level(self.handle, min_level)
     }
@@ -690,7 +693,8 @@ impl SzLogRegistration {
     ///
     /// # Errors
     ///
-    /// * `SzError::Unrecoverable` - process exit in progress
+    /// * `SzError::BadInput` - native returned -1 (the handle is not registered), which does not
+    ///   happen for a live registration
     pub fn level(&self) -> SzResult<SzLogLevel> {
         crate::core::logging::callback_level(self.handle)
     }
