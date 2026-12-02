@@ -279,6 +279,80 @@ fn purge_repository_takes_expected_repository_id() -> SzResult<()> {
     ExampleEnvironment::cleanup(env)
 }
 
+/// Opens `name` on `settings`, registering a default configuration when the repository has none
+/// (as `ExampleEnvironment::open_session` does for its own settings).
+fn open_with_config(
+    env: &SzEnvironmentCore,
+    name: &str,
+    settings: &str,
+) -> SzResult<SzSessionCore> {
+    let session = env.session_builder().name(name).settings(settings).open()?;
+    let config_mgr = session.get_config_manager()?;
+    if config_mgr.get_default_config_id()? == 0 {
+        let config = env.create_config()?;
+        let config_id =
+            config_mgr.register_config(&config.export()?, Some("Default configuration"))?;
+        config_mgr.set_default_config_id(config_id)?;
+        session.reinitialize(config_id)?;
+    }
+    Ok(session)
+}
+
+/// `STORE.TENANT_UUID` in the session settings passes through to libSz: a new repository takes the
+/// UUID as its identity (`tenantUuid` in `get_repository_info`, lowercase, beside `repositoryId`);
+/// reopening it with the same UUID passes, and with another is refused (SENZ9825, `Configuration`).
+#[test]
+#[serial]
+fn tenant_uuid_provisions_and_checks_the_repository() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("session-tenant-uuid")?;
+    let data = common::session_data()?;
+    let field = |key: &str| {
+        data[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| SzError::bad_input(format!("sessions.json has no {key}")))
+    };
+    let (tenant, other) = (field("tenant_uuid")?, field("other_tenant_uuid")?);
+    let mut settings: serde_json::Value = serde_json::from_str(&test_repo_settings("tenant-uuid"))?;
+    let mut settings_for = |uuid: &str| {
+        settings["STORE"] = serde_json::json!({ "TENANT_UUID": uuid });
+        settings.to_string()
+    };
+
+    let session = open_with_config(&env, "tenant-uuid", &settings_for(&tenant.to_uppercase()))?;
+    let info: serde_json::Value =
+        serde_json::from_str(&session.get_diagnostic()?.get_repository_info()?)?;
+    assert_eq!(info["tenantUuid"].as_str(), Some(tenant.as_str()), "{info}");
+    assert!(info["repositoryId"].is_string(), "{info}");
+    session.close()?;
+
+    let same = open_with_config(&env, "tenant-uuid", &settings_for(&tenant))?;
+    let again: serde_json::Value =
+        serde_json::from_str(&same.get_diagnostic()?.get_repository_info()?)?;
+    assert_eq!(again["repositoryId"], info["repositoryId"], "{again}");
+    same.close()?;
+
+    let refused = env
+        .session_builder()
+        .name("tenant-uuid-other")
+        .settings(&settings_for(&other))
+        .open();
+    match &refused {
+        Err(e) => {
+            assert_eq!(e.error_code(), Some(9825), "{e:?}");
+            assert!(matches!(e, SzError::Configuration(_)), "{e:?}");
+            let message = e.to_string();
+            assert!(message.contains("STORE.TENANT_UUID"), "{message}");
+            assert!(
+                message.contains(&tenant) && message.contains(&other),
+                "{message}"
+            );
+        }
+        Ok(_) => panic!("a repository holding another tenant's ID opened"),
+    }
+    ExampleEnvironment::cleanup(env)
+}
+
 /// `SzSessionCore` is an owned value the application may share across threads.
 #[test]
 fn session_core_is_send_sync() {
