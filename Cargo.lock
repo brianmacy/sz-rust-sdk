@@ -276,7 +276,7 @@ dependencies = [
 [[package]]
 name = "sz-rust-sdk-ffi"
 version = "0.1.1"
-source = "git+https://github.com/brianmacy/sz-rust-sdk-ffi?rev=f2f36719325d230abe09e4df1b87a5846183c5ac#f2f36719325d230abe09e4df1b87a5846183c5ac"
+source = "git+https://github.com/brianmacy/sz-rust-sdk-ffi?rev=61cd793894f122360895a6725a7d4e2d32f4de85#61cd793894f122360895a6725a7d4e2d32f4de85"
 dependencies = [
  "hex",
  "libc",

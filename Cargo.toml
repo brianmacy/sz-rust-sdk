@@ -27,7 +27,7 @@ hex = "0.4"
 # depended on by Senzing's in-tree Rust binding layer (senzing-sys in the G2 repo) -- replaces the
 # previously independently-vendored/maintained copies. Pinned to a full commit SHA; tag is a
 # human-readable marker only.
-sz-rust-sdk-ffi = { git = "https://github.com/brianmacy/sz-rust-sdk-ffi", rev = "f2f36719325d230abe09e4df1b87a5846183c5ac" } # v0.1.1 + logging module (#10)
+sz-rust-sdk-ffi = { git = "https://github.com/brianmacy/sz-rust-sdk-ffi", rev = "61cd793894f122360895a6725a7d4e2d32f4de85" } # v5 session bindings (bem_v5_sessions)
 # Optional: `SzLoggingExt::forward_to_log` and `log::Level::try_from(SzLogLevel)` (feature `log`).
 log = { version = "0.4", optional = true }
 
