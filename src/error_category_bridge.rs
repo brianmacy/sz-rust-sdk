@@ -180,8 +180,11 @@ mod tests {
         assert!(listed.len() > 1, "libSz lists no error categories");
         for name in &listed {
             assert_eq!(chain(name).last(), Some(&ROOT), "{name}");
-            match by_parent.get(name) {
-                None => assert!(variant(name).is_some(), "{name} has no SzError variant"),
+            let expected = match by_parent.get(name) {
+                None => {
+                    assert!(variant(name).is_some(), "{name} has no SzError variant");
+                    *name
+                }
                 Some(mapped) => {
                     assert!(
                         variant(name).is_none(),
@@ -189,12 +192,29 @@ mod tests {
                     );
                     let nearest = chain(name).into_iter().find(|c| variant(c).is_some());
                     assert_eq!(nearest, Some(*mapped), "{name}");
+                    *mapped
                 }
-            }
+            };
+            assert_produces(name, expected);
         }
         for name in by_parent.keys() {
             assert!(listed.contains(name), "{name} is not a libSz category");
         }
+    }
+
+    /// The error `name` maps to is the variant of `expected`: its own category comes first in its
+    /// hierarchy (the root's variant is `Unknown`). Checks the error produced, not the name looked
+    /// up: a name wired to another category's variant fails here.
+    fn assert_produces(name: &str, expected: &str) {
+        let produced = map_category(name, ctx());
+        let own = produced.hierarchy().first().copied();
+        let wanted = if expected == ROOT {
+            Some(ErrorCategory::Unknown)
+        } else {
+            category_of(expected)
+        };
+        assert!(wanted.is_some(), "{expected} has no ErrorCategory");
+        assert_eq!(own, wanted, "{name} produced {produced:?}");
     }
 
     /// A category this crate has no variant for maps to its nearest ancestor's.

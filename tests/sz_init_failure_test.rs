@@ -61,6 +61,22 @@ fn test_failed_init_is_seen_by_all_threads() {
     );
 }
 
+/// A failed native init clears this thread's lifecycle mark (the SDK's guard against a log
+/// callback re-entering init or destroy): the same thread's next init is not refused as a
+/// re-entry (`CloseInCall`, SENZ9820), and neither is its destroy.
+#[test]
+#[serial]
+fn test_failed_init_leaves_the_thread_free_for_the_next_lifecycle_call() -> SzResult<()> {
+    let bad_runtime = r#"{"SQL":{"CONNECTION":"bogus://not-a-real-backend"}}"#;
+    let error = SzEnvironmentCore::get_instance("sz-rust-sdk-init-mark-test", bad_runtime, false)
+        .map(|_| ())
+        .expect_err("a session group in the runtime settings is refused");
+    assert_eq!(error.error_code(), Some(WRONG_TIER), "{error}");
+
+    let env = ExampleEnvironment::initialize("sz-rust-sdk-init-mark-test")?;
+    ExampleEnvironment::cleanup(env)
+}
+
 /// A session with a runtime group in its settings is refused by every `open`, with the native
 /// error: nothing is cached between attempts.
 #[test]

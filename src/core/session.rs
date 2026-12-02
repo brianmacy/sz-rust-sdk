@@ -179,17 +179,43 @@ impl SzSessionCore {
     /// - [`SzError::SessionClosed`] when the session was already closed, e.g. by the environment's
     ///   destroy.
     ///
-    /// Only SENZ9833 returns the session. `?` into an [`SzError`] drops it, which closes it again.
+    /// Only SENZ9833 returns the session.
+    ///
+    /// # Blocking: do not `?` a timed-out close
+    ///
+    /// `session.close()?` converts the error into an [`SzError`] and drops the session it carries;
+    /// dropping it closes it again, and that close waits out a second full
+    /// `PIPELINE.SESSION_CLOSE_TIMEOUT_MS` if the call is still running. Match SENZ9833 instead and
+    /// retry when the call has returned (or hand the session to a cache, which retires it):
+    ///
+    /// ```no_run
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// # use sz_rust_sdk::prelude::*;
+    /// # let env = ExampleEnvironment::initialize("doctest_session_close_retry")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_session_close_retry")?;
+    /// let mut close_later = Vec::new();
+    /// match session.close() {
+    ///     Ok(()) => {}
+    ///     Err(err) => match err.into_parts() {
+    ///         // SENZ9833: still open; close it again once the in-flight call has returned.
+    ///         (_, Some(still_open)) => close_later.push(still_open),
+    ///         (error, None) => return Err(error),
+    ///     },
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
     pub fn close(self) -> Result<(), SzSessionCloseError> {
-        // Drop must not close a second time.
+        // Drop must not close a second time: move the fields out and never run `Drop` on `self`.
         let this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again, so the field is read out exactly once.
+        let session = unsafe { std::ptr::read(&this.session) };
         // SAFETY: plain value call; a stale handle fails cleanly with SENZ9818.
-        let return_code = unsafe { crate::ffi::SzSession_close(this.session.handle) };
-        this.session
+        let return_code = unsafe { crate::ffi::SzSession_close(session.handle) };
+        session
             .check(return_code, SzComponent::Session)
             .map_err(|error| {
                 let session = (error.error_code() == Some(CLOSE_TIMED_OUT))
-                    .then(|| ManuallyDrop::into_inner(this));
+                    .then(|| SzSessionCore { session });
                 SzSessionCloseError { error, session }
             })
     }
@@ -246,7 +272,8 @@ impl std::error::Error for SzSessionCloseError {
     }
 }
 
-/// The native failure; a session still open is dropped, which closes it again.
+/// The native failure. A session still open (SENZ9833) is dropped, which closes it again and can
+/// wait a second full close timeout: see [`SzSessionCore::close`] before using `?` on it.
 impl From<SzSessionCloseError> for SzError {
     fn from(err: SzSessionCloseError) -> Self {
         err.error
@@ -429,5 +456,28 @@ impl<'a> SzSessionBuilder<'a> {
         Ok(SzSessionCore {
             session: SessionRef::new(handle, name),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A close that does not hand the session back (here SENZ9818: no environment, so the handle
+    /// names no session) releases what the session held: its name and its call tracking.
+    #[test]
+    fn close_releases_the_session_it_consumes() {
+        let session = SzSessionCore {
+            session: SessionRef::new(0, "close-releases".to_string()),
+        };
+        let tracking = Arc::clone(&session.session.tracking);
+        let name = Arc::clone(&session.session.name);
+        let error = session.close().expect_err("handle 0 names no open session");
+        assert!(
+            error.into_session().is_none(),
+            "only SENZ9833 hands it back"
+        );
+        assert_eq!(Arc::strong_count(&tracking), 1, "call tracking leaked");
+        assert_eq!(Arc::strong_count(&name), 1, "session name leaked");
     }
 }

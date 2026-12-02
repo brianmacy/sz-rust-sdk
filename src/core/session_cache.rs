@@ -118,8 +118,12 @@ enum CloseOutcome {
 /// **Retired sessions.** A shed session that cannot be closed yet (held, in a call, or its close
 /// timed out, SENZ9833) is kept *retired*: never handed out, still holding its cap slot and its
 /// repository. It is closed by the first `trim_idle`, cap eviction (after every idle session) or
-/// `get` of its repository that finds it free, so no request ever waits a close timeout on it. A
-/// `get` of its repository meanwhile fails fast with a `Retryable` error coded SENZ9833.
+/// `get` of its repository that finds it free, so a request does not wait a close timeout on a
+/// session it knows is busy. A `get` of its repository meanwhile fails fast with a `Retryable`
+/// error coded SENZ9833. One exception: a call started through a bare engine (one whose session
+/// `Arc` was already dropped) after the cache chose that session to close is not seen; the close
+/// then waits for that call, up to `PIPELINE.SESSION_CLOSE_TIMEOUT_MS`, and on a timeout the
+/// session is retired. Hold the `Arc` across a request and this cannot happen.
 ///
 /// **Threads.** `get` is called from many request threads at once. The cache lock is held only to
 /// read and update the map: the settings provider and every native open and close run outside it,
@@ -296,6 +300,11 @@ impl SzSessionCache {
     /// one. It is closed now when nobody holds it and no call on it is running; otherwise it is
     /// retired and closed by the first pass that finds it free (see the type's docs). Nothing to
     /// do when the cache has no session for `repository`.
+    ///
+    /// It sheds whichever session the repository has now. Call it while still holding the `Arc`
+    /// of the session that failed: the cache never replaces a held session, so it then sheds that
+    /// one. After the `Arc` is dropped, another request's `get` may already have restarted the
+    /// repository, and this would shed the new, healthy session (one spurious restart).
     ///
     /// # Errors
     ///
@@ -479,4 +488,101 @@ fn close_pending(repository: &str) -> SzError {
         CLOSE_PENDING,
         SzComponent::Session,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::ExampleEnvironment;
+    use crate::prelude::*;
+    use std::sync::mpsc;
+    use std::thread;
+
+    /// The close timeout this test binary runs with: short, so the timed-out close returns fast.
+    /// The lib's unit tests have no other environment user, so the runtime setting is free here.
+    const CLOSE_TIMEOUT_MS: &str = "1000";
+
+    /// How long the held call waits to be released before it gives up (a failure, not a hang).
+    const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+    /// A close the cache runs that times out with a call in flight (SENZ9833) puts the session
+    /// back in its slot, retired: never handed out, a `get` fails fast, and the first pass that
+    /// finds it free closes it. A call started through a bare engine after the cache chose the
+    /// session is the race that leads here; the test runs the close on a held call directly.
+    #[test]
+    fn a_close_that_times_out_puts_the_session_back_retired() -> SzResult<()> {
+        let mut settings: serde_json::Value =
+            serde_json::from_str(&ExampleEnvironment::runtime_settings()?)?;
+        settings["PIPELINE"]["SESSION_CLOSE_TIMEOUT_MS"] = CLOSE_TIMEOUT_MS.into();
+        let env = SzEnvironmentCore::get_instance("sz-cache-unit", &settings.to_string(), false)?;
+        let repository = "sz_cache_unit_close_timeout";
+        let session =
+            ExampleEnvironment::open_session_with_data_sources(&env, repository, &["TEST"])?;
+        let engine = session.get_engine()?;
+        let logging = env.get_logging()?;
+        let previous = logging.get_default_log_level()?;
+        logging.set_default_log_level(SzLogLevel::Trace)?;
+        let cache = SzSessionCache::new(
+            Arc::clone(&env),
+            |_: &str| {
+                Err(SzError::bad_input(
+                    "this test opens no session through the cache",
+                ))
+            },
+            Duration::from_secs(3600),
+        );
+
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        thread::scope(|scope| -> SzResult<()> {
+            // A call on the session, held in flight inside its own thread's log callback.
+            let holder = scope.spawn(|| -> SzResult<()> {
+                let held = Mutex::new(Some((held_tx, release_rx)));
+                let registration =
+                    logging.register_thread_local(SzLogLevel::Trace, move |_record| {
+                        if let Some((held, release)) = held.lock().unwrap().take() {
+                            let _ = held.send(());
+                            let _ = release.recv_timeout(HOLD_LIMIT);
+                        }
+                    })?;
+                // Its outcome is not under test: the session is closing under it.
+                let _ = engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None);
+                drop(registration);
+                Ok(())
+            });
+            held_rx
+                .recv_timeout(HOLD_LIMIT)
+                .expect("the held call logged nothing on its thread");
+
+            cache.lock().insert(repository.to_string(), Slot::Busy);
+            let outcome = cache.busy(repository).close(session);
+            assert!(matches!(outcome, CloseOutcome::Retired), "not retired");
+            assert!(
+                matches!(cache.lock().get(repository), Some(Slot::Retired(_))),
+                "the session is not back in its slot"
+            );
+            assert!(
+                !cache.contains(repository),
+                "a retired session is not handed out"
+            );
+            let pending = cache.get(repository);
+            assert!(
+                matches!(&pending, Err(e @ SzError::Retryable(_)) if e.error_code() == Some(9833)),
+                "a get of it while the call runs fails fast: {pending:?}"
+            );
+
+            release_tx.send(()).expect("release the held call");
+            holder.join().expect("holder thread")
+        })?;
+        logging.set_default_log_level(previous)?;
+
+        assert_eq!(
+            cache.trim_idle()?,
+            1,
+            "the first pass that finds it free closes it"
+        );
+        assert!(cache.lock().get(repository).is_none());
+        drop(cache);
+        ExampleEnvironment::cleanup(env)
+    }
 }
