@@ -1,121 +1,188 @@
-//! Hand-written (NOT generated) adapter from the shared `SzErrorCategory` taxonomy
-//! (`error_category_generated::classify`, from `sz_rust_sdk_ffi::codegen`) to this crate's own
-//! rich `SzError` enum and `ErrorCategory` hierarchy.
+//! Hand-written adapter from the error category libSz names at runtime to this crate's rich
+//! `SzError` enum and `ErrorCategory` hierarchy.
 //!
-//! Previously `map_error_code`/`get_error_hierarchy` were generated with one match arm PER ERROR
-//! CODE (456 arms), independently re-deciding "code N belongs to class X" on every regeneration.
-//! Now the code->category decision is made ONCE, by the shared generator (same one Senzing's
-//! in-tree Rust binding layer uses), and this file only decides category->SzError-variant -- a
-//! mapping that changes only when Senzing adds a wholly new error CLASS, not when codes are
-//! added/removed within existing classes.
-//!
-//! Both matches below are deliberately EXHAUSTIVE (no `_ =>` wildcard arm): if
-//! `error_category_generated.rs` ever gains a 14th `SzErrorCategory` variant, this file fails to
-//! compile until a human decides where it belongs in `SzError`/`ErrorCategory` -- silently
-//! defaulting a brand-new error class to `Unknown` would be a worse outcome than a build break.
+//! libSz names each error code's category (`SzError_getCategory`) and each category's parent
+//! (`SzError_getCategories`, libSzError.h). No code or category table lives in this crate: an error
+//! maps to the `SzError` variant of its category name, else of the nearest ancestor category that has
+//! one, ending at `SzError::Unknown` (the root, `SzError`). A category libSz adds later therefore maps
+//! to an ancestor's variant with no change here (e.g. `SzCloseTimedOutError`, which has no variant of
+//! its own, is `Retryable`).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use sz_rust_sdk_ffi::helpers::{error_categories_json, error_category};
 
 use crate::error::{ErrorCategory, ErrorContext, SzError};
-use crate::error_category_generated::{SzErrorCategory, classify};
 
-// v5 session and environment lifecycle codes. `szerrors.json` files them under the base class,
-// so they are mapped by number, ahead of the class taxonomy.
-const SESSION_CLOSED: i64 = 9818;
-const SESSION_CAP_REACHED: i64 = 9819;
-const CLOSE_IN_CALL: i64 = 9820;
-const SESSION_FAULTED: i64 = 9824;
-const CLOSE_TIMED_OUT: i64 = 9833;
-/// SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE: "call destroy again", so it is retryable.
-const DESTROY_INCOMPLETE: i64 = 9832;
+/// The root category: every parent chain ends here; an unknown code's category.
+const ROOT: &str = "SzError";
 
-/// The category of a v5 lifecycle code that is mapped by number, or `None`.
-fn session_category(error_code: i64) -> Option<ErrorCategory> {
-    match error_code {
-        DESTROY_INCOMPLETE => Some(ErrorCategory::Retryable),
-        SESSION_CLOSED => Some(ErrorCategory::SessionClosed),
-        SESSION_CAP_REACHED => Some(ErrorCategory::SessionCapReached),
-        CLOSE_IN_CALL => Some(ErrorCategory::CloseInCall),
-        SESSION_FAULTED | CLOSE_TIMED_OUT => Some(ErrorCategory::SessionFaulted),
-        _ => None,
-    }
+/// The `SzError` variant constructor for a category name, when this crate has one.
+fn variant(category: &str) -> Option<fn(ErrorContext) -> SzError> {
+    Some(match category {
+        ROOT => SzError::Unknown,
+        "SzBadInputError" => SzError::BadInput,
+        "SzNotFoundError" => SzError::NotFound,
+        "SzUnknownDataSourceError" => SzError::UnknownDataSource,
+        "SzConfigurationError" => SzError::Configuration,
+        "SzReplaceConflictError" => SzError::ReplaceConflict,
+        "SzRetryableError" => SzError::Retryable,
+        "SzDatabaseConnectionLostError" => SzError::DatabaseConnectionLost,
+        "SzDatabaseTransientError" => SzError::DatabaseTransient,
+        "SzRetryTimeoutExceededError" => SzError::RetryTimeoutExceeded,
+        "SzUnrecoverableError" => SzError::Unrecoverable,
+        "SzDatabaseError" => SzError::Database,
+        "SzLicenseError" => SzError::License,
+        "SzNotInitializedError" => SzError::NotInitialized,
+        "SzUnhandledError" => SzError::Unhandled,
+        "SzSessionClosedError" => SzError::SessionClosed,
+        "SzSessionCapReachedError" => SzError::SessionCapReached,
+        "SzSessionFaultedError" => SzError::SessionFaulted,
+        "SzCloseInCallError" => SzError::CloseInCall,
+        _ => return None,
+    })
 }
 
-/// Maps a Senzing error code to the appropriate [`SzError`] variant, via the shared taxonomy.
+/// The [`ErrorCategory`] of a category name, when this crate has one (the root has none).
+fn category_of(category: &str) -> Option<ErrorCategory> {
+    Some(match category {
+        "SzBadInputError" => ErrorCategory::BadInput,
+        "SzNotFoundError" => ErrorCategory::NotFound,
+        "SzUnknownDataSourceError" => ErrorCategory::UnknownDataSource,
+        "SzConfigurationError" => ErrorCategory::Configuration,
+        "SzReplaceConflictError" => ErrorCategory::ReplaceConflict,
+        "SzRetryableError" => ErrorCategory::Retryable,
+        "SzDatabaseConnectionLostError" => ErrorCategory::DatabaseConnectionLost,
+        "SzDatabaseTransientError" => ErrorCategory::DatabaseTransient,
+        "SzRetryTimeoutExceededError" => ErrorCategory::RetryTimeoutExceeded,
+        "SzUnrecoverableError" => ErrorCategory::Unrecoverable,
+        "SzDatabaseError" => ErrorCategory::Database,
+        "SzLicenseError" => ErrorCategory::License,
+        "SzNotInitializedError" => ErrorCategory::NotInitialized,
+        "SzUnhandledError" => ErrorCategory::Unhandled,
+        "SzSessionClosedError" => ErrorCategory::SessionClosed,
+        "SzSessionCapReachedError" => ErrorCategory::SessionCapReached,
+        "SzSessionFaultedError" => ErrorCategory::SessionFaulted,
+        "SzCloseInCallError" => ErrorCategory::CloseInCall,
+        _ => return None,
+    })
+}
+
+/// Each category libSz lists and its parent (`None` for the root), parsed once.
+fn parents() -> &'static HashMap<String, Option<String>> {
+    static PARENTS: OnceLock<HashMap<String, Option<String>>> = OnceLock::new();
+    PARENTS.get_or_init(|| parse_parents(error_categories_json()))
+}
+
+/// Parse `{"categories":[{"name":..,"parent":..}]}` into a category -> parent map (empty when the
+/// document does not parse: every category then maps to itself or the root).
+fn parse_parents(json: &str) -> HashMap<String, Option<String>> {
+    let doc: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    doc.get("categories")
+        .and_then(serde_json::Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| {
+                    let name = entry.get("name")?.as_str()?.to_string();
+                    let parent = entry
+                        .get("parent")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    Some((name, parent))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `category`, then each parent up to the root (the name alone when libSz does not list it). Stops
+/// on a loop.
+fn chain(category: &str) -> Vec<&str> {
+    let mut chain = vec![category];
+    while let Some(Some(parent)) = parents().get(*chain.last().unwrap_or(&ROOT)) {
+        if chain.contains(&parent.as_str()) {
+            break;
+        }
+        chain.push(parent);
+    }
+    chain
+}
+
+/// Maps a category name to its `SzError` variant, or its nearest ancestor's.
+fn map_category(category: &str, ctx: ErrorContext) -> SzError {
+    let build = chain(category)
+        .into_iter()
+        .find_map(variant)
+        .unwrap_or(SzError::Unknown);
+    build(ctx)
+}
+
+/// Maps a Senzing error code to the [`SzError`] variant of the category libSz names for it.
 pub(super) fn map_error_code(error_code: i64, ctx: ErrorContext) -> SzError {
-    match session_category(error_code) {
-        Some(ErrorCategory::Retryable) => return SzError::Retryable(ctx),
-        Some(ErrorCategory::SessionClosed) => return SzError::SessionClosed(ctx),
-        Some(ErrorCategory::SessionCapReached) => return SzError::SessionCapReached(ctx),
-        Some(ErrorCategory::CloseInCall) => return SzError::CloseInCall(ctx),
-        Some(_) => return SzError::SessionFaulted(ctx),
-        None => {}
-    }
-    match classify(error_code as i32) {
-        SzErrorCategory::Base => SzError::Unknown(ctx),
-        SzErrorCategory::BadInput => SzError::BadInput(ctx),
-        SzErrorCategory::Configuration => SzError::Configuration(ctx),
-        SzErrorCategory::Database => SzError::Database(ctx),
-        SzErrorCategory::DatabaseConnectionLost => SzError::DatabaseConnectionLost(ctx),
-        SzErrorCategory::DatabaseTransient => SzError::DatabaseTransient(ctx),
-        SzErrorCategory::License => SzError::License(ctx),
-        SzErrorCategory::NotFound => SzError::NotFound(ctx),
-        SzErrorCategory::NotInitialized => SzError::NotInitialized(ctx),
-        SzErrorCategory::ReplaceConflict => SzError::ReplaceConflict(ctx),
-        SzErrorCategory::RetryTimeoutExceeded => SzError::RetryTimeoutExceeded(ctx),
-        SzErrorCategory::Unhandled => SzError::Unhandled(ctx),
-        SzErrorCategory::UnknownDataSource => SzError::UnknownDataSource(ctx),
-    }
+    map_category(error_category(error_code), ctx)
 }
 
-/// Returns the error hierarchy (most specific to most general) for a given error code, via the
-/// shared taxonomy. Mirrors the per-class hierarchy chains from the prior per-code generator
-/// exactly (verified against all 456 original codes before this change).
+/// The error hierarchy (most specific to most general) for a given error code: the categories of
+/// its libSz parent chain this crate has, without the root (empty for an unknown code).
 pub(super) fn get_error_hierarchy(error_code: i64) -> Vec<ErrorCategory> {
-    if let Some(category) = session_category(error_code) {
-        return vec![category];
-    }
-    match classify(error_code as i32) {
-        SzErrorCategory::Base => vec![],
-        SzErrorCategory::BadInput => vec![ErrorCategory::BadInput],
-        SzErrorCategory::Configuration => vec![ErrorCategory::Configuration],
-        SzErrorCategory::Database => vec![ErrorCategory::Database, ErrorCategory::Unrecoverable],
-        SzErrorCategory::DatabaseConnectionLost => vec![
-            ErrorCategory::DatabaseConnectionLost,
-            ErrorCategory::Retryable,
-        ],
-        SzErrorCategory::DatabaseTransient => {
-            vec![ErrorCategory::DatabaseTransient, ErrorCategory::Retryable]
-        }
-        SzErrorCategory::License => vec![ErrorCategory::License, ErrorCategory::Unrecoverable],
-        SzErrorCategory::NotFound => vec![ErrorCategory::NotFound, ErrorCategory::BadInput],
-        SzErrorCategory::NotInitialized => {
-            vec![ErrorCategory::NotInitialized, ErrorCategory::Unrecoverable]
-        }
-        SzErrorCategory::ReplaceConflict => vec![ErrorCategory::ReplaceConflict],
-        SzErrorCategory::RetryTimeoutExceeded => vec![
-            ErrorCategory::RetryTimeoutExceeded,
-            ErrorCategory::Retryable,
-        ],
-        SzErrorCategory::Unhandled => vec![ErrorCategory::Unhandled, ErrorCategory::Unrecoverable],
-        SzErrorCategory::UnknownDataSource => {
-            vec![ErrorCategory::UnknownDataSource, ErrorCategory::BadInput]
-        }
-    }
+    chain(error_category(error_code))
+        .into_iter()
+        .filter_map(category_of)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::SzComponent;
+
+    fn ctx() -> ErrorContext {
+        ErrorContext::with_code("test".to_string(), 1, SzComponent::Engine)
+    }
 
     #[test]
     fn code_999_maps_to_license() {
         // Mirrors the SzError::from_code_with_message doctest in error.rs.
-        let ctx =
-            ErrorContext::with_code("test".to_string(), 999, crate::error::SzComponent::Engine);
-        assert!(matches!(map_error_code(999, ctx), SzError::License(_)));
+        assert!(matches!(map_error_code(999, ctx()), SzError::License(_)));
     }
 
     #[test]
     fn unknown_code_falls_back_to_base_hierarchy() {
         assert_eq!(get_error_hierarchy(987_654), Vec::<ErrorCategory>::new());
+        assert!(matches!(
+            map_error_code(987_654, ctx()),
+            SzError::Unknown(_)
+        ));
+    }
+
+    /// Every category libSz lists resolves to a specific variant (its own or an ancestor's); only
+    /// the root itself is `Unknown`.
+    #[test]
+    fn every_libsz_category_resolves_to_a_known_variant() {
+        let listed: Vec<&String> = parents().keys().collect();
+        assert!(listed.len() > 1, "libSz lists no error categories");
+        for name in listed {
+            let error = map_category(name, ctx());
+            assert_eq!(
+                matches!(error, SzError::Unknown(_)),
+                name == ROOT,
+                "{name} -> {error:?}"
+            );
+            assert_eq!(chain(name).last(), Some(&ROOT), "{name}");
+        }
+    }
+
+    /// A category this crate has no variant for maps to its nearest ancestor's.
+    #[test]
+    fn a_category_without_a_variant_maps_to_its_nearest_ancestor() {
+        assert!(matches!(
+            map_category("SzCloseTimedOutError", ctx()),
+            SzError::Retryable(_)
+        ));
+        assert!(matches!(
+            map_category("SzNoSuchCategoryError", ctx()),
+            SzError::Unknown(_)
+        ));
     }
 }

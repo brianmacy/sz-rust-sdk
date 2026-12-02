@@ -28,10 +28,7 @@ impl SzDiagnostic for SzDiagnosticCore {
     fn check_repository_performance(&self, seconds_to_run: i64) -> SzResult<JsonString> {
         // SAFETY: plain value call.
         let result = unsafe {
-            crate::ffi::SzDiagnostic_checkRepositoryPerformance_V5(
-                self.session.handle,
-                seconds_to_run,
-            )
+            crate::ffi::SzDiagnostic_checkRepositoryPerformance(self.session.handle, seconds_to_run)
         };
         self.session.string(result, DIAGNOSTIC)
     }
@@ -39,13 +36,13 @@ impl SzDiagnostic for SzDiagnosticCore {
     fn get_feature(&self, feature_id: FeatureId) -> SzResult<JsonString> {
         // SAFETY: plain value call.
         let result =
-            unsafe { crate::ffi::SzDiagnostic_getFeature_V5(self.session.handle, feature_id) };
+            unsafe { crate::ffi::SzDiagnostic_getFeature(self.session.handle, feature_id) };
         self.session.string(result, DIAGNOSTIC)
     }
 
     fn get_repository_info(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        let result = unsafe { crate::ffi::SzDiagnostic_getRepositoryInfo_V5(self.session.handle) };
+        let result = unsafe { crate::ffi::SzDiagnostic_getRepositoryInfo(self.session.handle) };
         self.session.string(result, DIAGNOSTIC)
     }
 
@@ -53,7 +50,7 @@ impl SzDiagnostic for SzDiagnosticCore {
         let expected = str_to_c_string(expected_repository_id)?;
         // SAFETY: NUL-terminated string alive for the call.
         let return_code = unsafe {
-            crate::ffi::SzDiagnostic_purgeRepository_V5(self.session.handle, expected.as_ptr())
+            crate::ffi::SzDiagnostic_purgeRepository(self.session.handle, expected.as_ptr())
         };
         self.session.check(return_code, DIAGNOSTIC)
     }

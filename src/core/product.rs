@@ -1,4 +1,4 @@
-//! Core implementation of SzProduct trait over the v5 process-level API (`SzProduct_*_V5`).
+//! Core implementation of SzProduct trait over the v5 process-level API (`SzProduct_*`).
 
 use crate::{
     error::{SzComponent, SzResult},
@@ -16,11 +16,11 @@ pub struct SzProductCore;
 impl SzProduct for SzProductCore {
     fn get_license(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        take_string(unsafe { crate::ffi::SzProduct_getLicense_V5() }, PRODUCT)
+        take_string(unsafe { crate::ffi::SzProduct_getLicense() }, PRODUCT)
     }
 
     fn get_version(&self) -> SzResult<JsonString> {
         // SAFETY: plain value call.
-        take_string(unsafe { crate::ffi::SzProduct_getVersion_V5() }, PRODUCT)
+        take_string(unsafe { crate::ffi::SzProduct_getVersion() }, PRODUCT)
     }
 }

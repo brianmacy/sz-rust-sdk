@@ -277,7 +277,7 @@ pub enum ErrorCategory {
     SessionClosed,
     /// Too many sessions are open (SENZ9819, `PIPELINE.MAX_CONCURRENT_SESSIONS`).
     SessionCapReached,
-    /// The session is faulted and refuses every call until it is closed (SENZ9824, SENZ9833).
+    /// The session is faulted and refuses every call until it is closed (SENZ9824).
     SessionFaulted,
     /// A close or destroy from inside a call (or log callback) on the session (SENZ9820).
     CloseInCall,
@@ -960,8 +960,8 @@ pub enum SzError {
     /// Too many sessions are open at once (SENZ9819, `PIPELINE.MAX_CONCURRENT_SESSIONS`).
     SessionCapReached(ErrorContext),
 
-    /// The session is faulted (SENZ9824), or its close timed out with a call still in flight and
-    /// left it faulted, holding its slot (SENZ9833): it refuses every call until it is closed.
+    /// The session is faulted (SENZ9824): it refuses every call until it is closed. (A close that
+    /// timed out with a call still in flight, SENZ9833, is [`SzError::Retryable`]: close again.)
     SessionFaulted(ErrorContext),
 
     /// A session close or environment destroy was made from inside a call on that session, such

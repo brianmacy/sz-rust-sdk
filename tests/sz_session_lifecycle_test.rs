@@ -322,22 +322,25 @@ fn non_owning_environment_refuses_to_open_sessions() -> SzResult<()> {
 fn session_error_codes_map_to_session_variants() {
     let component = SzComponent::Session;
     type IsVariant = fn(&SzError) -> bool;
-    let cases: [(i64, IsVariant); 5] = [
+    let cases: [(i64, IsVariant); 4] = [
         (9818, |e| matches!(e, SzError::SessionClosed(_))),
         (9819, |e| matches!(e, SzError::SessionCapReached(_))),
         (9820, |e| matches!(e, SzError::CloseInCall(_))),
         (9824, |e| matches!(e, SzError::SessionFaulted(_))),
-        (9833, |e| matches!(e, SzError::SessionFaulted(_))),
     ];
     for (code, is_variant) in cases {
         let error = SzError::from_code_with_message(code, component);
         assert!(is_variant(&error), "SENZ{code} mapped to {error:?}");
         assert_eq!(error.error_code(), Some(code));
     }
-    // SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE: "call destroy again", so it is retryable.
-    let incomplete = SzError::from_code_with_message(9832, SzComponent::Environment);
-    assert!(
-        matches!(incomplete, SzError::Retryable(_)) && incomplete.is_retryable(),
-        "SENZ9832 mapped to {incomplete:?}"
-    );
+    // SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE ("call destroy again") and SZ_ERR_CLOSE_TIMED_OUT (a later close
+    // completes once the in-flight call returns) are retryable: libSz files them under SzDestroyIncompleteError and
+    // SzCloseTimedOutError, children of SzRetryableError, which have no variant of their own here.
+    for (code, component) in [(9832, SzComponent::Environment), (9833, component)] {
+        let error = SzError::from_code_with_message(code, component);
+        assert!(
+            matches!(error, SzError::Retryable(_)) && error.is_retryable(),
+            "SENZ{code} mapped to {error:?}"
+        );
+    }
 }
