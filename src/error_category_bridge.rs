@@ -17,18 +17,20 @@
 use crate::error::{ErrorCategory, ErrorContext, SzError};
 use crate::error_category_generated::{SzErrorCategory, classify};
 
-/// Maps a Senzing error code to the appropriate [`SzError`] variant, via the shared taxonomy.
-/// v5 session lifecycle codes (szerrors.json). `szerrors.json` files them under the base class,
-/// so they are mapped by number, ahead of the class taxonomy.
+// v5 session and environment lifecycle codes. `szerrors.json` files them under the base class,
+// so they are mapped by number, ahead of the class taxonomy.
 const SESSION_CLOSED: i64 = 9818;
 const SESSION_CAP_REACHED: i64 = 9819;
 const CLOSE_IN_CALL: i64 = 9820;
 const SESSION_FAULTED: i64 = 9824;
 const CLOSE_TIMED_OUT: i64 = 9833;
+/// SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE: "call destroy again", so it is retryable.
+const DESTROY_INCOMPLETE: i64 = 9832;
 
-/// The session variant of a v5 session lifecycle code, or `None`.
+/// The category of a v5 lifecycle code that is mapped by number, or `None`.
 fn session_category(error_code: i64) -> Option<ErrorCategory> {
     match error_code {
+        DESTROY_INCOMPLETE => Some(ErrorCategory::Retryable),
         SESSION_CLOSED => Some(ErrorCategory::SessionClosed),
         SESSION_CAP_REACHED => Some(ErrorCategory::SessionCapReached),
         CLOSE_IN_CALL => Some(ErrorCategory::CloseInCall),
@@ -37,8 +39,10 @@ fn session_category(error_code: i64) -> Option<ErrorCategory> {
     }
 }
 
+/// Maps a Senzing error code to the appropriate [`SzError`] variant, via the shared taxonomy.
 pub(super) fn map_error_code(error_code: i64, ctx: ErrorContext) -> SzError {
     match session_category(error_code) {
+        Some(ErrorCategory::Retryable) => return SzError::Retryable(ctx),
         Some(ErrorCategory::SessionClosed) => return SzError::SessionClosed(ctx),
         Some(ErrorCategory::SessionCapReached) => return SzError::SessionCapReached(ctx),
         Some(ErrorCategory::CloseInCall) => return SzError::CloseInCall(ctx),

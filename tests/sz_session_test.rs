@@ -103,15 +103,34 @@ fn two_sessions_isolated() -> SzResult<()> {
         );
     }
 
+    assert_ne!(
+        a.get_active_config_id()?,
+        b.get_active_config_id()?,
+        "each session runs its own repository's config"
+    );
+
     let watch = common::record("extra_record")?;
     engine_b.add_record(&watch.data_source, &watch.record_id, &watch.json, None)?;
+    let loaded = engine_b.get_record(&watch.data_source, &watch.record_id, None)?;
+    assert!(
+        loaded.contains(&format!(r#""DATA_SOURCE":"{}""#, watch.data_source)),
+        "B's record carries B's extra data source: {loaded}"
+    );
     let refused = engine_a.add_record(&watch.data_source, &watch.record_id, &watch.json, None);
     assert!(
         matches!(refused, Err(SzError::UnknownDataSource(_))),
         "A loaded a record of a data source only B's config has: {refused:?}"
     );
-    let missing = engine_a.get_record(&watch.data_source, &watch.record_id, None);
-    assert!(missing.is_err(), "A found B's record: {missing:?}");
+
+    // A record of a data source both configs have, loaded into B only, is not in A.
+    let only_b = common::record("b_only_record")?;
+    engine_b.add_record(&only_b.data_source, &only_b.record_id, &only_b.json, None)?;
+    engine_b.get_record(&only_b.data_source, &only_b.record_id, None)?;
+    let missing = engine_a.get_record(&only_b.data_source, &only_b.record_id, None);
+    assert!(
+        matches!(missing, Err(SzError::NotFound(_))),
+        "A found a record loaded only into B: {missing:?}"
+    );
 
     a.close()?;
     b.close()?;

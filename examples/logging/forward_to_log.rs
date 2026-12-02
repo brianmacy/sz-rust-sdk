@@ -5,7 +5,7 @@
 //! Any `log` implementation works (env_logger, tracing-log, ...); this example installs a tiny one
 //! that prints `LEVEL target: message`. Records arrive with target `senzing::<module>`, so a
 //! logger's filter can select them. The default output is set to `Null` because the `log` backend
-//! is the only sink. Senzing 4.5.0: set up logging before the engine is initialized.
+//! is the only sink.
 
 use sz_rust_sdk::helpers::ExampleEnvironment;
 use sz_rust_sdk::prelude::*;

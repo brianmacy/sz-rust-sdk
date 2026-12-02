@@ -120,9 +120,9 @@ impl SzSessionCore {
 /// Drop = close.
 ///
 /// `Drop` cannot return an error, so:
-/// - SENZ9820 (close in call: the drop ran inside a call on this session, e.g. a log callback) is
-///   recorded and nothing more is done: the engine completes the deferred close when the call
-///   exits, so `Drop` must not close again.
+/// - SENZ9820 (close in call: the drop ran inside a call on this session, e.g. a log callback)
+///   needs nothing more: the engine completes the deferred close when the call exits, so `Drop`
+///   does not close again. It is silent (a documented, normal path).
 /// - SENZ9818 (already closed, e.g. by the environment's destroy or a completed deferred close)
 ///   counts as success.
 /// - Anything else (a close timeout leaves the session faulted) is reported on stderr.
@@ -134,16 +134,11 @@ impl Drop for SzSessionCore {
         }
         let error = last_error(SzComponent::Session).in_session(&self.session.name);
         match error {
-            SzError::SessionClosed(_) => {}
-            SzError::CloseInCall(_) => record_deferred_close(&self.session.name),
+            // Already closed; or deferred by native to the end of the call in flight.
+            SzError::SessionClosed(_) | SzError::CloseInCall(_) => {}
             other => eprintln!("SzSessionCore drop: close failed: {other}"),
         }
     }
-}
-
-/// Records a close the engine deferred to the end of the call in flight (SENZ9820).
-fn record_deferred_close(name: &str) {
-    eprintln!("session [{name}]: dropped inside a call on it; it closes when that call exits");
 }
 
 impl SzSession for SzSessionCore {
@@ -195,6 +190,7 @@ impl SzSession for SzSessionCore {
 #[derive(Clone)]
 pub struct SzSessionBuilder<'a> {
     env: &'a dyn SzEnvironment,
+    owns_native: bool,
     name: Option<String>,
     settings: Option<String>,
     config_id: Option<ConfigId>,
@@ -210,9 +206,10 @@ impl std::fmt::Debug for SzSessionBuilder<'_> {
 }
 
 impl<'a> SzSessionBuilder<'a> {
-    pub(crate) fn new(env: &'a dyn SzEnvironment) -> Self {
+    pub(crate) fn new(env: &'a dyn SzEnvironment, owns_native: bool) -> Self {
         Self {
             env,
+            owns_native,
             name: None,
             settings: None,
             config_id: None,
@@ -250,7 +247,8 @@ impl<'a> SzSessionBuilder<'a> {
     /// # Errors
     ///
     /// [`SzError::BadInput`] without a name or settings; [`SzError::EnvironmentDestroyed`] once
-    /// the environment is destroyed; [`SzError::SessionCapReached`] past
+    /// the environment is destroyed; [`SzError::Configuration`] from an environment that does not
+    /// own the native environment ([`SzEnvironmentCore::new`](crate::SzEnvironmentCore::new)); [`SzError::SessionCapReached`] past
     /// `PIPELINE.MAX_CONCURRENT_SESSIONS`; native errors for a name in use (SENZ9823), the same
     /// repository open twice (SENZ9826) or misplaced settings groups.
     #[must_use = "dropping the session closes it at once"]
@@ -258,6 +256,13 @@ impl<'a> SzSessionBuilder<'a> {
         if self.env.is_destroyed() {
             return Err(SzError::environment_destroyed(
                 "Cannot open a session: the environment has been destroyed",
+            ));
+        }
+        if !self.owns_native {
+            return Err(SzError::configuration(
+                "Cannot open a session from SzEnvironmentCore::new: it does not own the native \
+                 environment, so its destroy could not close the session; use \
+                 SzEnvironmentCore::get_instance",
             ));
         }
         let name = self

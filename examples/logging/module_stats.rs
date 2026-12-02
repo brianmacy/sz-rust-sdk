@@ -14,7 +14,6 @@ fn main() -> SzResult<()> {
     let session = ExampleEnvironment::open_session(&env, "logging-module-stats")?;
     let logging = env.get_logging()?;
 
-    // Senzing 4.5.0: register before the engine is initialized.
     let stats: Arc<Mutex<Stats>> = Arc::default();
     let sink = Arc::clone(&stats);
     let options = SzLogCallbackOptions::new(SzLogLevel::Trace).format(SzLogFormat::Bare);

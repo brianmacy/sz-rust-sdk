@@ -240,7 +240,7 @@ The SDK includes comprehensive examples demonstrating various use cases:
 - **`verbose_toggle`** - Toggle verbosity at runtime from SIGUSR1/SIGUSR2 via a watcher thread
 - **`module_stats`** - Count log messages per module and level in a callback
 - **`stream_to_channel`** - Stream JSONL log lines to a dev console through a bounded channel
-- **`default_output_file`** - Send the default output to a file (truncate; append on Senzing >= 4.5.1/4.6.0)
+- **`default_output_file`** - Send the default output to a file (truncate, then append)
 - **`jsonl_file`** - Write the default output to a JSONL file
 - **`forward_to_log`** - Forward Senzing's records to the `log` crate (`cargo run --example forward_to_log --features log`)
 
@@ -492,68 +492,71 @@ env.destroy()?;                       // closes the session
 drop(registration);
 
 logging.set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
-logging.set_default_format(SzLogFormat::Jsonl)?; // after the output on 4.5.0
-logging.set_default_log_level(SzLogLevel::Warn)?;           // safe at any time
+logging.set_default_format(SzLogFormat::Jsonl)?;
+logging.set_default_log_level(SzLogLevel::Warn)?;
 ```
 
-**Senzing 4.5.0 usage rule: change registrations, the default callback, output or format only
-while no engine threads are running — before the first engine initialization (`get_engine()` /
-`get_diagnostic()`) or after `destroy()`.** `set_default_log_level` / `get_effective_log_level`
-are safe at any time. Joining your own threads is not enough (Senzing's lock-watcher thread logs
-once the engine is initialized). The SDK does not enforce the rule; the full concurrency
-guarantees need the GDEV-4960 native fix.
+**Any call, any time, any thread.** Every `SzLogging` call (registering, unregistering, changing
+levels, replacing the default output, format or callback) may be made at any time, from any
+thread, including while other threads log and from inside a callback.
 
 **Recipes**
 
 | Goal | Call |
 |---|---|
 | Silence Senzing | `logging.set_default_output(SzLogOutput::Null)?` |
-| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?` (any time) |
-| JSONL to a file | `set_default_output(SzLogOutput::file(path))?` then `set_default_format(SzLogFormat::Jsonl)?` |
+| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?`, or `registration.set_level(SzLogLevel::Trace)?` for one callback |
+| JSONL to a file | `set_default_output(SzLogOutput::file(path))?` and `set_default_format(SzLogFormat::Jsonl)?` (either order) |
+| Keep earlier lines | `set_default_output(SzLogOutput::append_file(path))?` |
+| Logs of one request | `let capture = logging.capture_thread_logs(SzLogLevel::Debug)?; ...; capture.finish()` |
+| Route by repository | `record.session()` (JSONL lines carry `"session"`) |
 | Forward to the `log` crate | feature `log`: `let fwd = logging.forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
 | Callbacks as the only sink | `set_default_output(SzLogOutput::Null)?`, then `register(..)` / `forward_to_log(..)` |
 
 **Registrations:** bind them to a name — `let _ = logging.register(..)` drops (unregisters) it
 immediately. `SzLogCallbackOptions::new(level)` (and a bare `SzLogLevel`) uses the `Bare` format:
 the record carries level and module, so the message has no prefix. `set_default(level, closure)`
-makes a closure the default output.
+makes a closure the default output. `get_default_output` / `get_default_format` /
+`get_default_log_level` read the defaults back.
 
-**Flushing:** a file default output is flushed when the output is replaced or at process exit. On
-Senzing 4.5.0 `destroy()` does not flush it: call `set_default_output(..)` after `destroy()` before
-reading the file (Senzing >= 4.5.1 flushes at destroy). An unopenable path returns `BadInput`.
+**Closure lifetime:** native frees each closure exactly once, when nothing can call it any more.
+Dropping a registration outside a callback waits for in-flight calls, so the closure is gone when
+`drop` returns; inside a callback it returns at once and native frees the closure when the last
+call finishes. A replaced default callback is freed the same way.
 
-**`verbose_logging`:** each engine initialization re-applies the environment's `verbose_logging`
-level and the Legacy format to the default output unless you configured them first.
-`set_default_log_level`, `set_default_format` and `set_default_callback` count as configuration;
-`set_default_output` and `register*` do not.
+**Flushing:** a file default output is flushed when the output is replaced, when the environment
+is destroyed, and at process exit. A path native cannot open returns `BadInput`, and the previous
+output is kept.
+
+**`verbose_logging`:** environment initialization (`SzEnvironment_init`) applies the environment's
+`verbose_logging` level and the Legacy format to the default output unless you configured them
+first. `set_default_log_level`, `set_default_format` and `set_default_callback` count as
+configuration; `set_default_output` and `register*` do not. Opening a session does not touch
+logging.
 
 **Level names in files:** native spells levels its own way. JSONL `severity` is `trace`, `debug`,
 `info`, `warning`, `error`, `critical`; Legacy tags are `TRCE`, `DBUG`, `INFO`, `WARN`, `ERR`,
 `CRIT`. `SzLogLevel::as_str()` gives `TRACE`/`DEBUG`/`WARN`/..., so parse with
 `"warning".parse::<SzLogLevel>()` (case-insensitive) rather than comparing against `as_str()`.
 
-**Threads:** on 4.5.0, group records by `record.thread_hash()` (the per-thread handle);
-`thread_id()` needs Senzing >= 4.5.1. Thread-local registrations follow the OS thread.
+**Records** carry `timestamp()` (UTC), `thread_id()` (the OS thread), `session()` and the
+`thread_hash()` from the module. JSONL timestamps are UTC ISO-8601 with a trailing `Z`; Legacy and
+Default text use local time. Thread-local registrations follow the OS thread: drop them before
+the thread exits.
 
-**Callbacks** run on the logging thread, concurrently across threads: keep them fast and never
-call engine methods from them. A panic in a callback is caught at the FFI boundary. On 4.5.0,
-sink changes from inside a callback return an error, and dropping a registration inside a
-callback deactivates and leaks its closure (native may still be running it).
-
-**Needs Senzing >= 4.5.1 / 4.6.0** (returns `SzError::Configuration` naming the native function
-until then; record fields return `None`): `SzLogRegistration::set_level` / `level`,
-`get_default_output` / `get_default_format` / `get_default_log_level`,
-`SzLogOutput::append_file`, thread-local registrations (`register_thread_local*`,
-`capture_thread_logs`: 4.5.0 never delivers to them, GDEV-4960), record `timestamp()` /
-`thread_id()`, and UTC JSONL timestamps. Each stub is marked `SZ-FUTURE(<C function>)` in the
-source.
+**Callbacks** run on the logging thread, concurrently across threads: keep them fast, never call
+engine methods from them, and never close or drop a session or destroy the environment from them
+(a callback can run inside a call on that session: closing it there is `SzError::CloseInCall`).
+Messages logged while a callback runs are not delivered to callbacks again. A panic in a callback
+is caught at the FFI boundary.
 
 ## Database Isolation
 
 The SDK automatically provides database isolation for testing:
 
-- Uses `internal://` in-memory database (v4.3+) — no temp files or schema setup
-- Each environment gets its own ephemeral database
+- Uses `internal://na:na@/<name>` in-memory repositories — no temp files or schema setup
+- Each session name gets its own repository (`helpers::test_repo_settings(name)`); sessions on
+  different names are isolated
 - No manual database management required
 - Safe for concurrent test execution
 
@@ -561,7 +564,10 @@ The SDK automatically provides database isolation for testing:
 
 Senzing engine configuration is a JSON string passed to the initialization function. See the [Senzing engine configuration tutorial](https://www.senzing.com/docs/tutorials/senzing_engine_config/) for full details.
 
-The JSON contains `PIPELINE` paths and a `SQL` connection. For testing and examples,
+The JSON contains `PIPELINE` paths and a `SQL` connection. In v5 they split by tier: the
+runtime groups (`PIPELINE`, ...) go to `SzEnvironmentCore::get_instance`, and the session groups
+(`SQL`, `HYBRID`, `DATA_ENCRYPTION`, `ER`, `LDR`, `STORE`) go to `session_builder().settings(..)`;
+a group in the wrong tier is SENZ9810. For testing and examples,
 use `internal://` (v4.3+) for a zero-setup in-memory database. For production, use
 SQLite or a full database:
 

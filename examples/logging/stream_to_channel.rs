@@ -21,7 +21,6 @@ fn main() -> SzResult<()> {
     let dropped = Arc::new(AtomicUsize::new(0));
     let drops = Arc::clone(&dropped);
 
-    // Senzing 4.5.0: register before the engine is initialized.
     let options = SzLogCallbackOptions::new(SzLogLevel::Debug).format(SzLogFormat::Jsonl);
     let registration = logging.register(options, move |record| {
         if tx.try_send(record.message().into_owned()).is_err() {

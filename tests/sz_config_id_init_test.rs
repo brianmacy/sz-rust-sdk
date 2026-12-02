@@ -123,6 +123,33 @@ fn test_reinitialize_switches_session_config() -> SzResult<()> {
     ExampleEnvironment::cleanup(env)
 }
 
+/// A failed `reinitialize` (an unregistered config ID) returns the native error and leaves the
+/// session on the config it ran before, still usable.
+#[test]
+#[serial]
+fn test_failed_reinitialize_keeps_active_config() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("sz-config-id-failed-reinit")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-config-id-failed-reinit")?;
+    let before = session.get_active_config_id()?;
+    let error = session
+        .reinitialize(UNREGISTERED_CONFIG_ID)
+        .expect_err("an unregistered config ID must fail the reinit");
+    assert!(error.error_code().is_some(), "native error: {error}");
+    assert_eq!(
+        session.get_active_config_id()?,
+        before,
+        "the active config changed"
+    );
+    session.get_engine()?.add_record(
+        "TEST",
+        "CFGID-FAILED-REINIT",
+        r#"{"NAME_FULL": "Robert Smith"}"#,
+        None,
+    )?;
+    session.close()?;
+    ExampleEnvironment::cleanup(env)
+}
+
 /// Reinitializing one session leaves every other session on its own config.
 #[test]
 #[serial]

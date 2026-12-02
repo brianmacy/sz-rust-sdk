@@ -27,5 +27,13 @@
     "key": "MAX_CONCURRENT_SESSIONS",
     "value": "15"
   },
-  "log_probe_level": "DEBUG"
+  "log_probe_level": "DEBUG",
+  "b_only_record": {
+    "DATA_SOURCE": "CUSTOMERS",
+    "RECORD_ID": "B-ONLY-1",
+    "RECORD_TYPE": "PERSON",
+    "PRIMARY_NAME_LAST": "Okafor",
+    "PRIMARY_NAME_FIRST": "Adaeze",
+    "DATE_OF_BIRTH": "7/14/1988"
+  }
 }

@@ -6,7 +6,7 @@
 //! - Getting the logging interface with get_logging()
 //! - Registering a closure callback with a minimum level and a format
 //! - The registration is RAII: dropping it unregisters the callback
-//! - Senzing 4.5.0 rule: register before the engine is initialized, unregister after destroy
+//! - Every logging call is allowed at any time, from any thread (v5)
 
 use sz_rust_sdk::prelude::*;
 

@@ -43,8 +43,9 @@ run_snippet() {
     # Change to code-snippets directory and run the specific binary
     pushd code-snippets > /dev/null 2>&1
 
-    # Run with timeout
-    if timeout 30 cargo run --bin "$bin_name" >> "../$LOG_FILE" 2>&1; then
+    # Run with timeout. Answer "y" on stdin: purge_repository asks before it purges (the other
+    # snippets never read stdin).
+    if printf 'y\n' | timeout 30 cargo run --bin "$bin_name" >> "../$LOG_FILE" 2>&1; then
         echo -e "  ${GREEN}✓ SUCCESS${NC}"
         echo "  ✓ SUCCESS" >> "../$OUTPUT_FILE"
         SUCCESSFUL_SNIPPETS=$((SUCCESSFUL_SNIPPETS + 1))

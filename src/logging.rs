@@ -12,57 +12,37 @@
 //! [`SzLogRegistration`] calls `SzLogging_unregisterCallback`. There is no Rust registry,
 //! dispatcher, cache or formatter.
 //!
-//! # Senzing versions
+//! # Concurrency (v5)
 //!
-//! The crate binds the libSzLogging API first released in Senzing 4.5.0 (the minimum). The
-//! final API also covers functionality that needs a newer native release (Senzing **>= 4.5.1 /
-//! 4.6.0**): per-callback levels ([`SzLogRegistration::set_level`] / [`level`](SzLogRegistration::level)),
-//! the default-state getters, append mode ([`SzLogOutput::append_file`]), thread-local
-//! registrations ([`register_thread_local`](crate::traits::SzLoggingExt::register_thread_local),
-//! [`capture_thread_logs`](crate::traits::SzLoggingExt::capture_thread_logs); 4.5.0 never delivers
-//! to them, GDEV-4960), status-code error reporting, the record's
-//! [`timestamp`](SzLogRecord::timestamp) and [`thread_id`](SzLogRecord::thread_id), changing
-//! registrations from inside a callback, and native-owned closure lifetime. Until then those calls
-//! return `SzError::Configuration` naming the native function and "Senzing >= 4.5.1/4.6.0" (or
-//! `None` for the record fields). There is no runtime version detection.
+//! Every logging call may be made at any time, from any thread, including while other threads
+//! are logging and from inside a callback (registering, unregistering, changing levels, and
+//! replacing the default output, format or callback). There is no ordering rule around
+//! environment initialization or destroy.
 //!
-//! On 4.5.0, [`SzLogRecord::thread_hash`] is the per-thread handle (it is in every record's module).
+//! # `verbose_logging` and environment initialization
 //!
-//! # The Senzing 4.5.0 usage rule
-//!
-//! **Change registrations, the default callback, the default output or the default format only
-//! while no engine threads are running: before the first engine initialization or after
-//! [`destroy`](crate::SzEnvironmentCore::destroy).**
-//! [`set_default_log_level`](crate::traits::SzLogging::set_default_log_level) and
-//! [`get_effective_log_level`](crate::traits::SzLogging::get_effective_log_level) are safe at any
-//! time.
-//!
-//! - "Before the first engine initialization" means before the first `get_engine()` or
-//!   `get_diagnostic()` (they run `Sz_init`).
-//! - Joining your own worker threads is not enough: engine initialization starts Senzing's
-//!   lock-watcher thread, which logs on its own until destroy.
-//! - Why: in 4.5.0 these calls rebuild native's sink list without synchronizing with threads that
-//!   are logging. The SDK does not enforce the rule. The full concurrency guarantees (any call, any
-//!   thread, any time) need the GDEV-4960 native fix.
-//!
-//! # `verbose_logging` and engine initialization
-//!
-//! Each component initialization (`Sz_init` and the other `*_init` calls) re-applies the
-//! environment's `verbose_logging` to the default output (level TRACE or ERROR, format
-//! [`Legacy`](SzLogFormat::Legacy)) **unless the application configured logging first**.
+//! `SzEnvironment_init` (run by [`SzEnvironmentCore::get_instance`](crate::SzEnvironmentCore::get_instance))
+//! applies the environment's `verbose_logging` to the default output (level TRACE or ERROR,
+//! format [`Legacy`](SzLogFormat::Legacy)) **unless the application configured logging first**.
 //! [`set_default_log_level`](crate::traits::SzLogging::set_default_log_level),
 //! [`set_default_format`](crate::traits::SzLogging::set_default_format) and
 //! [`set_default_callback`](crate::traits::SzLogging::set_default_callback) count as
 //! configuration (native keeps their settings from then on);
 //! [`set_default_output`](crate::traits::SzLogging::set_default_output) and the `register*` calls do
-//! not. Registered callbacks keep their own level and format either way.
+//! not. Registered callbacks keep their own level and format either way. Opening a session does not
+//! touch logging.
 //!
 //! # Flushing the default file output
 //!
 //! A file default output is flushed when the output is replaced (any
-//! [`set_default_output`](crate::traits::SzLogging::set_default_output) call) or at process exit.
-//! On Senzing 4.5.0 `destroy()` does **not** flush it, so call `set_default_output(..)` after
-//! `destroy()` before reading the file. Senzing >= 4.5.1 flushes at destroy.
+//! [`set_default_output`](crate::traits::SzLogging::set_default_output) call), when the environment
+//! is destroyed ([`destroy`](crate::SzEnvironmentCore::destroy)), and at process exit.
+//!
+//! # Records
+//!
+//! Every [`SzLogRecord`] carries its UTC [`timestamp`](SzLogRecord::timestamp), the OS
+//! [`thread_id`](SzLogRecord::thread_id) of the logging thread, and the
+//! [`session`](SzLogRecord::session) it was logged for (`None` for a process-level line).
 //!
 //! # Callback rules
 //!
@@ -71,32 +51,32 @@
 //! - Do not call engine, config, config-manager, product or diagnostic methods from a callback:
 //!   some messages are logged while the engine holds internal locks, so re-entering it can
 //!   deadlock.
-//! - Inside a callback, registering, setting a default callback and changing the default output or
-//!   format return an error on 4.5.0 (native would rebuild the sink list it is iterating).
-//!   [`set_default_log_level`](crate::traits::SzLogging::set_default_log_level) and
-//!   [`get_effective_log_level`](crate::traits::SzLogging::get_effective_log_level) are allowed.
+//! - **Do not close or drop a session, or destroy the environment, from a callback.** A callback
+//!   can run inside a call on a session: closing or dropping that session there returns
+//!   [`crate::SzError::CloseInCall`] (a drop defers the close until the call
+//!   exits), and a destroy there would wait on the call it is running in.
+//! - Messages logged while a callback runs on a thread (by the callback, or by Senzing functions
+//!   it calls) are not delivered to any callback again; a stream default output still receives
+//!   them.
 //! - A panic in a callback (or in a closure's `Drop`) is caught at the FFI boundary and discarded;
 //!   it never unwinds into native code. The panic hook still runs, so the message is printed. With
 //!   `panic = "abort"` nothing can be caught: a panicking callback aborts the process.
 //!
 //! # Closure lifetime
 //!
-//! - Dropping a registration **outside any callback** unregisters it and then drops the closure
-//!   (and everything it captured, such as a channel sender) before `drop` returns. With the
-//!   GDEV-4960 native fix, unregistering waits for in-flight invocations; on 4.5.0 the usage rule
-//!   above guarantees there are none.
+//! Native owns the end of every closure's life (the v5 release hook): it frees the closure exactly
+//! once, after the registration is removed and no invocation of it is in flight.
+//!
+//! - Dropping a registration **outside any callback** unregisters it, waits for in-flight
+//!   invocations, and drops the closure (and everything it captured, such as a channel sender)
+//!   before `drop` returns.
 //! - Dropping a registration **inside a callback** (its own or another's) deactivates it at once,
-//!   so its closure is not called again, but leaves the native registration in place and **leaks**
-//!   the closure: on 4.5.0 unregistering there would rebuild the sink list native is iterating,
-//!   and the closure may still be running on this or another thread. Once the native release hook
-//!   ships, native frees it exactly after its last invocation instead.
-//! - "Inside a callback" means inside a callback registered through **this SDK**. Do not drop a
-//!   registration from inside a log callback registered some other way (C/C++, another language
-//!   binding in the same process): the SDK cannot tell, frees the closure, and an invocation may
-//!   still be running. Once the native release hook ships, native owns the free and this is safe.
+//!   so its closure is not called again, and returns without waiting; native drops the closure
+//!   when the last in-flight invocation returns, on the thread that finishes it.
 //! - A **default callback** ([`set_default_callback`](crate::traits::SzLogging::set_default_callback))
-//!   is leaked when it is replaced: 4.5.0 has no release hook, and freeing it would require the SDK
-//!   to track which closure is the current default.
+//!   is dropped when it is replaced (by another default callback or by
+//!   [`set_default_output`](crate::traits::SzLogging::set_default_output)), with the same timing.
+//! - At process exit native leaks a closure it can no longer release safely.
 
 use crate::error::{SzError, SzResult};
 use std::borrow::Cow;
@@ -279,9 +259,8 @@ impl TryFrom<SzLogLevel> for log::Level {
 pub enum SzLogFormat {
     /// `YYYY-MM-DD HH:MM:SS.mmm [module:hash] SEV: msg`, in **local** time.
     Legacy,
-    /// One JSON object per line: `timestamp`, `module`, `severity`, `message`. The timestamp is
-    /// UTC ISO-8601 ending in `Z` from Senzing 4.5.1 / 4.6.0 (GDEV-4960); 4.5.0 writes local time
-    /// without a zone.
+    /// One JSON object per line: `timestamp`, `module`, `session` (absent on a process-level line),
+    /// `severity`, `message`. The timestamp is UTC ISO-8601 ending in `Z`.
     Jsonl,
     /// The message text only.
     Bare,
@@ -306,8 +285,6 @@ impl SzLogFormat {
     }
 
     /// The format for a native `SZ_LOG_FORMAT_*` value, or `None` when it is out of range.
-    // SZ-FUTURE(SzLogging_getDefaultFormatter): decodes its return value.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_native(value: i32) -> Option<Self> {
         usize::try_from(value)
             .ok()
@@ -372,7 +349,7 @@ pub enum SzLogOutput {
     /// Standard output.
     Stdout,
     /// A file opened by native: `append == false` truncates it (`SZ_LOG_OUTPUT_FILE`),
-    /// `append == true` keeps its content (`SZ_LOG_OUTPUT_FILE_APPEND`, Senzing >= 4.5.1 / 4.6.0).
+    /// `append == true` keeps its content (`SZ_LOG_OUTPUT_FILE_APPEND`).
     File {
         /// The file path.
         path: PathBuf,
@@ -396,9 +373,8 @@ impl SzLogOutput {
         }
     }
 
-    /// A file output that appends to the file, keeping what is already there.
-    ///
-    /// Setting it requires Senzing >= 4.5.1 / 4.6.0 (`SZ_LOG_OUTPUT_FILE_APPEND`).
+    /// A file output that appends to the file, keeping what is already there
+    /// (`SZ_LOG_OUTPUT_FILE_APPEND`).
     pub fn append_file(path: impl Into<PathBuf>) -> Self {
         Self::File {
             path: path.into(),
@@ -533,8 +509,7 @@ impl<'a> SzLogRecord<'a> {
 
     /// The thread hash after the last `:` of native's `module` (`"82eb15f5faba9bab"`), if present.
     ///
-    /// The per-thread handle on Senzing 4.5.0: records from one thread share it.
-    /// [`thread_id`](Self::thread_id) needs Senzing >= 4.5.1 / 4.6.0.
+    /// Records from one thread share it; [`thread_id`](Self::thread_id) is the OS thread id.
     pub fn thread_hash(&self) -> Option<&'a str> {
         let raw = self.module.to_bytes();
         let start = raw.iter().rposition(|b| *b == b':')? + 1;
@@ -560,23 +535,20 @@ impl<'a> SzLogRecord<'a> {
     /// When native logged the message (UTC), as a [`SystemTime`].
     ///
     /// Precision is the platform's `SystemTime` resolution (100 ns on Windows), so sub-100 ns
-    /// digits are truncated there; [`timestamp_ns`](Self::timestamp_ns) is exact.
-    ///
-    /// `None` until Senzing >= 4.5.1 / 4.6.0: the 4.5.0 callback does not receive the time.
+    /// digits are truncated there; [`timestamp_ns`](Self::timestamp_ns) is exact. Always `Some`
+    /// for a record native delivers.
     pub fn timestamp(&self) -> Option<SystemTime> {
         self.timestamp_ns.map(system_time_from_unix_nanos)
     }
 
-    /// When native logged the message: UTC nanoseconds since the Unix epoch.
-    ///
-    /// `None` until Senzing >= 4.5.1 / 4.6.0.
+    /// When native logged the message: UTC nanoseconds since the Unix epoch. Always `Some` for a
+    /// record native delivers.
     pub fn timestamp_ns(&self) -> Option<i64> {
         self.timestamp_ns
     }
 
     /// OS id of the thread that logged the message (the id native's thread-local filtering uses).
-    ///
-    /// `None` until Senzing >= 4.5.1 / 4.6.0; use [`thread_hash`](Self::thread_hash) on 4.5.0.
+    /// Always `Some` for a record native delivers.
     pub fn thread_id(&self) -> Option<u64> {
         self.thread_id
     }
@@ -640,9 +612,9 @@ pub struct SzLogEntry {
     pub thread_hash: Option<String>,
     /// The message as native formatted it.
     pub message: String,
-    /// When native logged the message (UTC); `None` until Senzing >= 4.5.1 / 4.6.0.
+    /// When native logged the message (UTC).
     pub timestamp: Option<SystemTime>,
-    /// OS id of the logging thread; `None` until Senzing >= 4.5.1 / 4.6.0.
+    /// OS id of the logging thread.
     pub thread_id: Option<u64>,
     /// The session the message was logged for ([`SzLogRecord::session`]); `None` for a
     /// process-level line.
@@ -662,20 +634,19 @@ pub type SzLogCallback = Box<dyn Fn(&SzLogRecord<'_>) + Send + Sync + 'static>;
 
 /// A live native callback registration. Dropping it unregisters the callback.
 ///
-/// - **Outside any callback**, drop calls `SzLogging_unregisterCallback` and then drops the
-///   closure (and everything it captured, such as a channel sender) before it returns.
-/// - **Inside a callback**, drop deactivates the closure (it is not called again) and leaks it,
-///   leaving the native registration in place; see [the module docs](crate::logging#closure-lifetime).
-///
-/// On Senzing 4.5.0, drop it only while nothing else logs (the
-/// [usage rule](crate::logging#the-senzing-450-usage-rule)).
+/// - **Outside any callback**, drop calls `SzLogging_unregisterCallback`, which waits for
+///   in-flight invocations, and the closure (and everything it captured, such as a channel
+///   sender) has been dropped when it returns.
+/// - **Inside a callback**, drop deactivates the closure (it is not called again) and returns at
+///   once; native drops the closure when its last in-flight invocation returns. See
+///   [the module docs](crate::logging#closure-lifetime).
 ///
 /// Bind it to a name (`let registration = ...`): `let _ = ...` drops it, and so unregisters the
 /// callback, immediately.
 ///
 /// The handle is `Send + Sync`: share it through an `Arc` or drop it on another thread.
 ///
-/// A thread-local registration (Senzing >= 4.5.1 / 4.6.0) follows the **OS thread** that
+/// A thread-local registration follows the **OS thread** that
 /// registered it: it stays registered after that thread exits, and OS thread ids can be reused (a
 /// later thread with the same id would receive its messages). Drop it before the registering
 /// thread exits.
@@ -688,7 +659,7 @@ pub struct SzLogRegistration {
 
 // SAFETY: the handle is an opaque id (native: a counter that is never reused), and the slot holds a
 // `Send + Sync` closure plus an atomic flag. Every SzLogging_* function may be called from any
-// thread; the 4.5.0 timing rule is documented on the type.
+// thread at any time.
 unsafe impl Send for SzLogRegistration {}
 // SAFETY: as for `Send`; the methods taking `&self` touch no shared Rust state.
 unsafe impl Sync for SzLogRegistration {}
@@ -702,29 +673,26 @@ impl SzLogRegistration {
         Self { handle, slot }
     }
 
-    /// Changes this callback's minimum level in place (`SzLogging_setCallbackLevel`).
+    /// Changes this callback's minimum level in place (`SzLogging_setCallbackLevel`); native
+    /// recomputes the effective level.
     ///
     /// Use it to turn verbose logging on and off at runtime, for example from a signal-handling
-    /// thread. Until it is available, [`SzLogging::set_default_log_level`](crate::traits::SzLogging::set_default_log_level)
-    /// changes the default output's level at any time.
+    /// thread. Any thread, any time.
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0
+    /// * `SzError::Unrecoverable` - process exit in progress
     pub fn set_level(&self, min_level: SzLogLevel) -> SzResult<()> {
-        let _ = min_level;
-        // SZ-FUTURE(SzLogging_setCallbackLevel)
-        Err(requires_newer_senzing("SzLogging_setCallbackLevel"))
+        crate::core::logging::set_callback_level(self.handle, min_level)
     }
 
     /// This callback's current minimum level (`SzLogging_getCallbackLevel`).
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0
+    /// * `SzError::Unrecoverable` - process exit in progress
     pub fn level(&self) -> SzResult<SzLogLevel> {
-        // SZ-FUTURE(SzLogging_getCallbackLevel)
-        Err(requires_newer_senzing("SzLogging_getCallbackLevel"))
+        crate::core::logging::callback_level(self.handle)
     }
 
     /// Unregisters now. Same as dropping the registration.
@@ -744,8 +712,7 @@ impl Drop for SzLogRegistration {
 }
 
 /// Collects the records logged on the thread that created it, until [`finish`](Self::finish) (or
-/// drop). Created by [`SzLoggingExt::capture_thread_logs`](crate::traits::SzLoggingExt::capture_thread_logs),
-/// which needs Senzing >= 4.5.1 / 4.6.0 (thread-local delivery, GDEV-4960).
+/// drop). Created by [`SzLoggingExt::capture_thread_logs`](crate::traits::SzLoggingExt::capture_thread_logs).
 ///
 /// It is one thread-local registration whose closure owns the buffer. Work the engine does on its
 /// own threads is not captured.
@@ -779,18 +746,7 @@ impl SzLogCapture {
     }
 }
 
-/// The error for functionality the linked Senzing (4.5.0 API) lacks.
-///
-/// `SzError::Configuration`: the fix is deploying a newer Senzing (an installation/configuration
-/// matter); it is not bad input, not transient, and needs no reinitialization.
-pub(crate) fn requires_newer_senzing(what: &str) -> SzError {
-    SzError::configuration(format!(
-        "{what} requires Senzing >= 4.5.1/4.6.0 (not in the Senzing 4.5.0 logging API this SDK binds)"
-    ))
-}
-
-/// Maps a libSzLogging status return to `SzResult` (for the `int` returns of Senzing >= 4.5.1 /
-/// 4.6.0; the 4.5.0 setters return `void`).
+/// Maps a libSzLogging status return to `SzResult`.
 ///
 /// | Return | Meaning (libSzLogging.h) | `SzError` |
 /// |---|---|---|
@@ -799,8 +755,6 @@ pub(crate) fn requires_newer_senzing(what: &str) -> SzError {
 /// | `-2` | the output could not be opened; the previous output is kept | `BadInput` |
 /// | `-3` | refused: process exit in progress | `Unrecoverable` |
 /// | other | not documented | `Unknown` |
-// SZ-FUTURE(int SzLogging_setLogLevel / setDefaultFormatter / setDefaultOutput status returns)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn check_status(rc: i32, operation: &str) -> SzResult<()> {
     match rc {
         0 => Ok(()),
@@ -994,15 +948,6 @@ mod tests {
         assert_eq!(entry.to_string(), "msg");
         assert_eq!(entry.thread_id, Some(42));
         assert_eq!(entry.timestamp, rec.timestamp());
-    }
-
-    #[test]
-    fn test_requires_newer_senzing() {
-        let err = requires_newer_senzing("SzLogging_getDefaultOutput");
-        assert!(matches!(err, SzError::Configuration(_)));
-        let text = err.to_string();
-        assert!(text.contains("SzLogging_getDefaultOutput"), "{text}");
-        assert!(text.contains("Senzing >= 4.5.1/4.6.0"), "{text}");
     }
 
     #[test]

@@ -181,9 +181,11 @@ impl SzEnvironmentCore {
     /// Creates a plain, non-singleton environment value WITHOUT initializing the native
     /// environment.
     ///
-    /// Only [`get_logging`](SzEnvironment::get_logging) is useful on it (logging needs no native
-    /// init); its [`destroy`](Self::destroy) never touches the native environment. Use
-    /// [`get_instance`](Self::get_instance) or [`builder`](Self::builder) for a working one.
+    /// Only [`get_logging`](SzEnvironment::get_logging), [`get_product`](SzEnvironment::get_product)
+    /// and the config constructors are useful on it; its session builder refuses to open sessions
+    /// (its [`destroy`](Self::destroy) never touches the native environment, so it could not close
+    /// them). Use [`get_instance`](Self::get_instance) or [`builder`](Self::builder) for a working
+    /// one.
     ///
     /// # Arguments
     ///
@@ -350,10 +352,14 @@ impl SzEnvironmentCore {
     ///
     /// # Errors
     ///
-    /// The native result: SENZ9832 when a call was still in flight at the deadline (destroy
-    /// again); [`SzError::CloseInCall`] from inside a call or log callback on this thread. The
+    /// The native result: SENZ9832 ([`SzError::Retryable`]) when a call was still in flight at
+    /// the deadline (destroy again); [`SzError::CloseInCall`] from inside a call or log callback on this thread. The
     /// environment is not marked destroyed then.
     pub fn destroy(&self) -> SzResult<()> {
+        // Hold the singleton lock across the native destroy and the flag, so `get_instance` can
+        // never hand out this environment after its native side is gone (and two destroys cannot
+        // both reach native).
+        let mut env_guard = lock(global());
         if self.is_destroyed() {
             return Ok(());
         }
@@ -363,7 +369,6 @@ impl SzEnvironmentCore {
             check_rc(return_code, SzComponent::Environment)?;
         }
         self.is_destroyed.store(true, Ordering::Release);
-        let mut env_guard = lock(global());
         if env_guard
             .as_ref()
             .is_some_and(|stored| std::ptr::eq(Arc::as_ptr(stored), self))
@@ -414,7 +419,7 @@ impl SzEnvironment for SzEnvironmentCore {
     }
 
     fn session_builder(&self) -> super::SzSessionBuilder<'_> {
-        super::SzSessionBuilder::new(self)
+        super::SzSessionBuilder::new(self, self.owns_native)
     }
 
     fn create_config(&self) -> SzResult<Box<dyn SzConfig>> {

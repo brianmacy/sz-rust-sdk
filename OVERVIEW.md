@@ -23,7 +23,7 @@ The Senzing Rust SDK provides safe, idiomatic Rust bindings to the Senzing Entit
 - **Performance Diagnostics**: Monitor and optimize system performance
 - **Database Management**: Handle database initialization and configuration
 - **Version Information**: Access product and license details
-- **Logging**: Route Senzing's native log output to a file, JSONL, your own closure, or the `log` crate (`SzLogging`, Senzing 4.5.0+)
+- **Logging**: Route Senzing's native log output to a file, JSONL, your own closure, or the `log` crate (`SzLogging`; records name their session)
 
 ## Example Use Cases and Prompts
 

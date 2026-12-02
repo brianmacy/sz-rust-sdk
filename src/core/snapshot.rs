@@ -185,7 +185,7 @@ fn read_line<R: BufRead, T: DeserializeOwned>(reader: &mut R, what: &str) -> SzR
 }
 
 /// Writes a snapshot of `session`'s repository to `path`: the active configuration plus every
-/// loaded record, as portable JSON lines (see the [module docs](self)).
+/// loaded record, as portable JSON lines.
 ///
 /// ```no_run
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;

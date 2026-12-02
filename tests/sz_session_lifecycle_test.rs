@@ -296,6 +296,28 @@ fn rewrite_snapshot_metaphone(path: &std::path::Path, version: Value) -> SzResul
 }
 
 /// Spec §5: the v5 error codes map to their own `SzError` variants.
+/// A plain `SzEnvironmentCore::new` value does not own the native environment, so it cannot open
+/// sessions: its `destroy` could never close them (spec §5: one environment per process, and
+/// destroy closes everything).
+#[test]
+#[serial]
+fn non_owning_environment_refuses_to_open_sessions() -> SzResult<()> {
+    let env = ExampleEnvironment::initialize("non-owning-env")?;
+    let runtime = env.get_ini_params().to_string();
+    let plain = SzEnvironmentCore::new("non-owning-env", &runtime, false)?;
+    let refused = plain
+        .session_builder()
+        .name("non-owning-env")
+        .settings(&test_repo_settings("non-owning-env"))
+        .open();
+    assert!(
+        matches!(&refused, Err(SzError::Configuration(_))),
+        "a non-owning environment opened a session: {refused:?}"
+    );
+    assert!(plain.get_logging().is_ok(), "logging still works on it");
+    ExampleEnvironment::cleanup(env)
+}
+
 #[test]
 fn session_error_codes_map_to_session_variants() {
     let component = SzComponent::Session;
@@ -312,4 +334,10 @@ fn session_error_codes_map_to_session_variants() {
         assert!(is_variant(&error), "SENZ{code} mapped to {error:?}");
         assert_eq!(error.error_code(), Some(code));
     }
+    // SZ_ERR_ENVIRONMENT_DESTROY_INCOMPLETE: "call destroy again", so it is retryable.
+    let incomplete = SzError::from_code_with_message(9832, SzComponent::Environment);
+    assert!(
+        matches!(incomplete, SzError::Retryable(_)) && incomplete.is_retryable(),
+        "SENZ9832 mapped to {incomplete:?}"
+    );
 }
