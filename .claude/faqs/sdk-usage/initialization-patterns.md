@@ -58,7 +58,8 @@ env.destroy()?;
 
 - `session.reinitialize(id)` switches one session in place; other sessions keep their config.
 - `session.get_active_config_id()` is the config the session runs.
-- Opening the same repository twice is SENZ9826; a name already open is SENZ9823.
+- Opening the same repository twice opens a second session (sessions never cross-check repositories; each keeps
+  its own caches, as two processes would); a name already open is SENZ9823.
 
 ### Lifetimes
 

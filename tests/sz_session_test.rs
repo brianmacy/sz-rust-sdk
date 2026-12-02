@@ -228,25 +228,48 @@ fn same_repository_twice_both_open() -> SzResult<()> {
 }
 
 /// Two repositories given the same `STORE.TENANT_UUID` carry one identity and both open: each
-/// session checks only its own repository.
+/// session checks only its own repository, and each keeps only its own data. Always two separate
+/// in-memory databases, whatever `SENZING_ENGINE_CONFIGURATION_JSON` names.
 #[test]
 #[serial]
 fn same_tenant_uuid_on_two_repositories_both_open() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("session-tenant-twice")?;
     let tenant = common::scalar("tenant_uuid")?;
-    let settings_of = |repository: &str| -> SzResult<String> {
-        let mut settings: serde_json::Value =
-            serde_json::from_str(&test_repo_settings(repository))?;
-        settings["STORE"] = serde_json::json!({ "TENANT_UUID": tenant });
-        Ok(settings.to_string())
+    let probe = common::session_data()?;
+    let (data_source, record_id) = (
+        probe["probe_data_source"].as_str().unwrap_or_default(),
+        probe["probe_record_id"].as_str().unwrap_or_default(),
+    );
+    let settings_of = |repository: &str| {
+        serde_json::json!({
+            "SQL": { "CONNECTION": format!("internal://na:na@/{repository}") },
+            "STORE": { "TENANT_UUID": tenant },
+        })
+        .to_string()
     };
-    let one = open_with_config(&env, "tenant-one", &settings_of("tenant-one")?)?;
-    let two = open_with_config(&env, "tenant-two", &settings_of("tenant-two")?)?;
+    let one = open_with_config(&env, "tenant-one", &settings_of("tenant-twice-one"))?;
+    let two = open_with_config(&env, "tenant-two", &settings_of("tenant-twice-two"))?;
     for session in [&one, &two] {
         let info: serde_json::Value =
             serde_json::from_str(&session.get_diagnostic()?.get_repository_info()?)?;
         assert_eq!(info["tenantUuid"].as_str(), Some(tenant.as_str()), "{info}");
     }
+    one.get_engine()?.add_record(
+        data_source,
+        record_id,
+        &probe["probe_record"].to_string(),
+        None,
+    )?;
+    assert!(
+        one.get_engine()?
+            .get_record(data_source, record_id, None)
+            .is_ok()
+    );
+    let other = two.get_engine()?.get_record(data_source, record_id, None);
+    assert!(
+        matches!(other, Err(SzError::NotFound(_))),
+        "repository two returned one's record: {other:?}"
+    );
     two.close()?;
     one.close()?;
     ExampleEnvironment::cleanup(env)
