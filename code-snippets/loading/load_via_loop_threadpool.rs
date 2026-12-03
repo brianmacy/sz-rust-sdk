@@ -46,6 +46,10 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = Arc::new(ExampleEnvironment::open_session(
+        &environment,
+        instance_name,
+    )?);
 
     println!("Thread Pool Load Via Loop Example");
     println!("==================================");
@@ -68,11 +72,11 @@ fn main() -> SzResult<()> {
     for worker_id in 0..WORKER_COUNT {
         let receiver = Arc::clone(&receiver);
         let running = Arc::clone(&running);
-        let environment = environment.clone();
+        let session = Arc::clone(&session);
 
         let worker = thread::spawn(move || {
             // Each thread gets its own engine instance
-            let engine = match ExampleEnvironment::get_engine_with_setup(&environment) {
+            let engine = match session.get_engine() {
                 Ok(eng) => eng,
                 Err(e) => {
                     eprintln!("Worker {}: Failed to get engine: {}", worker_id, e);

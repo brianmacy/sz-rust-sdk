@@ -121,9 +121,10 @@ fn print_search_results(criteria: &str, result_json: &str) -> SzResult<()> {
 fn main() -> SzResult<()> {
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("sz-rust-sdk-search-records")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-search-records")?;
 
     // Get the engine from the environment
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let engine = session.get_engine()?;
 
     println!("Searching for entities by attributes...\n");
 

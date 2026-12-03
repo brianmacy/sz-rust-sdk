@@ -45,7 +45,11 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment
     let environment = get_environment()?;
-    let engine = environment.get_engine()?;
+    let session = sz_rust_sdk::helpers::ExampleEnvironment::open_session(
+        &environment,
+        "redo_with_info_continuous_example",
+    )?;
+    let engine = session.get_engine()?;
 
     println!("✅ Environment initialized");
     println!(
@@ -199,9 +203,7 @@ fn process_redo_records_with_info(
                     // makes Senzing return the resolution info document that
                     // this "with info" example analyzes below; without it, the
                     // non-info entry point is used and no info is returned.
-                    match engine
-                        .process_redo_record(&redo_record, Some(SzFlags::WITH_INFO))
-                    {
+                    match engine.process_redo_record(&redo_record, Some(SzFlags::WITH_INFO)) {
                         Ok(result) => {
                             println!(
                                 "✅ Processed redo record {}/{}: {} bytes result",

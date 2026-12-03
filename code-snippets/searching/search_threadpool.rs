@@ -58,6 +58,10 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = Arc::new(ExampleEnvironment::open_session(
+        &environment,
+        instance_name,
+    )?);
 
     println!("Thread Pool Search Example");
     println!("===========================");
@@ -68,7 +72,7 @@ fn main() -> SzResult<()> {
 
     // First, load some test data for searching
     println!("\n1. Loading test data for searching...");
-    let main_engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let main_engine = session.get_engine()?;
     load_test_data(&main_engine)?;
 
     // Create channels for distributing search tasks and collecting results
@@ -89,11 +93,11 @@ fn main() -> SzResult<()> {
         let task_receiver = Arc::clone(&task_receiver);
         let result_sender = result_sender.clone();
         let running = Arc::clone(&running);
-        let environment = environment.clone();
+        let session = Arc::clone(&session);
 
         let worker = thread::spawn(move || {
             // Each thread gets its own engine instance
-            let engine = match ExampleEnvironment::get_engine_with_setup(&environment) {
+            let engine = match session.get_engine() {
                 Ok(eng) => eng,
                 Err(e) => {
                     eprintln!("Worker {}: Failed to get engine: {}", worker_id, e);

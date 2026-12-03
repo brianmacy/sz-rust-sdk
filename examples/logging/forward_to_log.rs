@@ -5,7 +5,7 @@
 //! Any `log` implementation works (env_logger, tracing-log, ...); this example installs a tiny one
 //! that prints `LEVEL target: message`. Records arrive with target `senzing::<module>`, so a
 //! logger's filter can select them. The default output is set to `Null` because the `log` backend
-//! is the only sink. Senzing 4.5.0: set up logging before the engine is initialized.
+//! is the only sink.
 
 use sz_rust_sdk::helpers::ExampleEnvironment;
 use sz_rust_sdk::prelude::*;
@@ -39,11 +39,12 @@ fn main() -> SzResult<()> {
     log::set_max_level(log::LevelFilter::Debug);
 
     let env = ExampleEnvironment::initialize("logging-forward-to-log")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-forward-to-log")?;
     let logging = env.get_logging()?;
     logging.set_default_output(SzLogOutput::Null)?; // `log` is the only sink
     let forwarding = logging.forward_to_log(SzLogLevel::Debug)?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     engine.add_record("TEST", "LOG_1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
     drop(engine);
     ExampleEnvironment::cleanup(env)?;

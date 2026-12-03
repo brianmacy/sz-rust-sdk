@@ -1,59 +1,77 @@
-## Initialization Patterns
+## Initialization Patterns (v5: environment + sessions)
+
+One process holds one `SzEnvironmentCore` (the runtime: support/config paths, plugins, license,
+logging) and one `SzSessionCore` per repository. Engines, config managers and diagnostics come
+from the session; the environment keeps only `get_product`, `get_logging`, `create_config` and
+`create_config_from_definition`.
 
 ### ExampleEnvironment (for examples and tests)
-
-The simplest way to get a working environment:
 
 ```rust
 use sz_rust_sdk::helpers::ExampleEnvironment;
 use sz_rust_sdk::prelude::*;
 
-let env = ExampleEnvironment::initialize("my-app")?;
-let engine = env.get_engine()?;
+let env = ExampleEnvironment::initialize("my-app")?;               // runtime settings only
+let session = ExampleEnvironment::open_session(&env, "my-repo")?;  // internal://na:na@/my-repo
+let engine = session.get_engine()?;
 ```
 
-`ExampleEnvironment` auto-detects Senzing paths, uses an `internal://` in-memory database (v4.3+), sets up initial configuration, and returns an `Arc<SzEnvironmentCore>`. No temp files or schema setup required.
+`ExampleEnvironment` auto-detects Senzing paths and returns an `Arc<SzEnvironmentCore>`.
+`open_session` opens a per-name `internal://` in-memory repository and registers a default config
+(TEST data source) if it has none; `open_session_with_data_sources` adds more. `test_repo_settings`
+returns the session settings it uses (or the session groups of `SENZING_ENGINE_CONFIGURATION_JSON`).
 
 ### SenzingGuard (RAII cleanup)
 
 ```rust
 let env = SenzingGuard::from_env(ExampleEnvironment::initialize("my-app")?);
-let engine = env.get_engine()?;
-// Cleanup happens automatically when guard drops
+let session = ExampleEnvironment::open_session(&env, "my-repo")?;
+// destroy runs when the guard drops; it closes every open session
 ```
 
 ### Manual Initialization
 
 ```rust
-let settings = r#"{"PIPELINE": {...}, "SQL": {"CONNECTION": "..."}}"#;
-let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
-let engine = env.get_engine()?;
+let runtime = r#"{"PIPELINE": {...}}"#;                     // runtime groups only
+let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
+let session = env
+    .session_builder()
+    .name("customers")                                     // unique among open sessions
+    .settings(r#"{"SQL": {"CONNECTION": "..."}}"#)        // session groups only
+    .config_id(config_id)                                  // optional: not the repo default
+    .open()?;
 // ...
+session.close()?;   // or drop(session)
 env.destroy()?;
 ```
 
-### Explicit Configuration ID (builder)
+- A settings group in the wrong tier is SENZ9810 (runtime groups: PIPELINE, ...; session groups:
+  SQL, HYBRID, DATA_ENCRYPTION, ER, LDR, STORE).
+- `get_instance` initializes the runtime eagerly and stores the instance only on success, so a
+  failed init is never cached: every caller gets the native error.
+- The runtime settings are fixed for the life of the process: `get_instance` with different
+  settings or verbose flag is a `Configuration` error; after `destroy()`, SENZ9814.
+- A repository with no registered config still opens (so its config manager can register one);
+  its engine reports SENZ9836 until `session.reinitialize(id)`.
 
-```rust
-let env = SzEnvironmentCore::builder()
-    .module_name("my-app")
-    .settings(settings)
-    .config_id(config_id) // ConfigId or Option<ConfigId>
-    .build()?;            // same singleton as get_instance
-```
+### Config per session
 
-- With a config ID, the engine inits with `Sz_initWithConfigID` and the diagnostic with `SzDiagnostic_initWithConfigID`; without one, `Sz_init` / `SzDiagnostic_init` (datastore default).
-- Inits stay lazy: an unregistered ID surfaces at the first `get_engine()` / `get_diagnostic()` as `Configuration` SENZ7221.
-- `build()` refuses (`Configuration`) a config ID that differs from the active singleton's `get_config_id()`; switch with `reinitialize(id)`.
-- `reinitialize(id)` starts the engine if needed, then `Sz_reinit`, then `SzDiagnostic_reinit` if the diagnostic is initialized; on success `get_config_id()` becomes `Some(id)` and later diagnostic inits use it.
+- `session.reinitialize(id)` switches one session in place; other sessions keep their config.
+- `session.get_active_config_id()` is the config the session runs.
+- Opening the same repository twice opens a second session (sessions never cross-check repositories; each keeps
+  its own caches, as two processes would); a name already open is SENZ9823.
 
-### Subsystem Init Guards
+### Lifetimes
 
-Each native `*_init` (`Sz_init`, `SzConfigMgr_init`, `SzProduct_init`, `SzDiagnostic_init`) runs once behind an `InitGuard` (`src/core/environment.rs`): other threads block until it finishes, and a failure is replayed to every caller with its native code, component and category. `get_diagnostic()` does not start the engine (Java/C# parity).
+- Derived objects hold only the session handle: dropping or closing the session makes them fail
+  with `SessionClosed` (SENZ9818). `destroy()` closes every session, whoever holds them.
+- Dropping or closing a session inside a call on it (a log callback) is SENZ9820 (`CloseInCall`):
+  the close completes when that call exits. `Drop` records it and does not close again.
+- `open()` is `#[must_use]`: `open()?.get_engine()?` leaves an engine on a closed session.
 
 ### Key Points
 
-- `get_instance()` is a singleton — returns the same `Arc` for the same process
-- `ExampleEnvironment` is `#[doc(hidden)]` — internal helper, not public API
-- Each `get_engine()` call returns a new engine instance suitable for one thread
+- `get_instance()` is a singleton: the same `Arc` for the same process
+- `ExampleEnvironment` is `#[doc(hidden)]`: internal helper, not public API
+- Open one session per repository, not per request; share it with `&` or an `Arc`
 - Always `destroy()` or use `SenzingGuard` for cleanup

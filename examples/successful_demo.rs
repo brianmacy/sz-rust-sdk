@@ -13,10 +13,11 @@ fn main() -> SzResult<()> {
     // Initialize environment using the helper utility
     println!("Initializing Senzing environment...");
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("successful-demo")?);
+    let session = ExampleEnvironment::open_session(&env, "successful-demo")?;
     println!("✅ Environment ready!\n");
 
     // Get engine component (this works reliably)
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
 
     // Demonstrate successful operations
     println!("🔍 Testing search operation...");

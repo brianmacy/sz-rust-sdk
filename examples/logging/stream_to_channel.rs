@@ -14,13 +14,13 @@ use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("logging-stream-to-channel")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-stream-to-channel")?;
     let logging = env.get_logging()?;
 
     let (tx, rx) = mpsc::sync_channel::<String>(1024);
     let dropped = Arc::new(AtomicUsize::new(0));
     let drops = Arc::clone(&dropped);
 
-    // Senzing 4.5.0: register before the engine is initialized.
     let options = SzLogCallbackOptions::new(SzLogLevel::Debug).format(SzLogFormat::Jsonl);
     let registration = logging.register(options, move |record| {
         if tx.try_send(record.message().into_owned()).is_err() {
@@ -38,7 +38,7 @@ fn main() -> SzResult<()> {
         lines
     });
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     for i in 0..5 {
         engine.add_record(
             "TEST",

@@ -22,7 +22,9 @@ const MAX_RETRIES: u32 = 3;
 
 fn main() -> SzResult<()> {
     let env = get_environment()?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        sz_rust_sdk::helpers::ExampleEnvironment::open_session(&env, "retry_backoff_example")?;
+    let engine = session.get_engine()?;
 
     println!("=== Retry with Backoff Demonstration ===\n");
 

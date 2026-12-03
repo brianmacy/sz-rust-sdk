@@ -20,11 +20,11 @@ export LD_LIBRARY_PATH=/opt/senzing/er/lib
 **Fix:** Use "TEST" data source (always available) or register your data source first:
 
 ```rust
-let config_mgr = env.get_config_manager()?;
-let config = config_mgr.create_config()?;
+let config_mgr = session.get_config_manager()?;
+let config = config_mgr.create_config_from_id(config_mgr.get_default_config_id()?)?;
 config.register_data_source("MY_SOURCE")?;
-let def = config.export()?;
-config_mgr.set_default_config(&def, Some("Added MY_SOURCE"))?;
+let id = config_mgr.set_default_config(&config.export()?, Some("Added MY_SOURCE"))?;
+session.reinitialize(id)?;
 ```
 
 ### Singleton Conflicts in Tests

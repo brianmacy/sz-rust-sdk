@@ -15,7 +15,8 @@ fn main() -> SzResult<()> {
 
     // Initialize Senzing environment using the helper
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("database-demo")?);
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "database-demo")?;
+    let engine = session.get_engine()?;
     println!("✅ Connected to Senzing database backend\n");
 
     // Demonstrate working operations

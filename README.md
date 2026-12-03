@@ -34,7 +34,7 @@ The SDK is organized into several core components:
 
 - Rust 1.88+ (2024 edition)
 - Senzing v4 SDK
-- Senzing v4.5+ (SzLogging needs `libSzLogging.h`, first shipped in 4.5.0; `ExampleEnvironment` uses the `internal://` in-memory database)
+- Senzing v5 (the `SzEnvironment_*` / `SzSession_*` C API: one environment, one session per repository; `ExampleEnvironment` opens per-name `internal://` in-memory repositories)
 
 ### Platform-Specific Installation
 
@@ -130,29 +130,33 @@ The SDK version tracks the minimum Senzing SDK version it supports: **major.mino
 use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
-    // Build settings JSON (paths vary by platform - see Prerequisites above)
-    let settings = r#"{
+    // Runtime settings: the process-level groups only (paths vary by platform - see
+    // Prerequisites above). The environment initializes the runtime once per process.
+    let runtime = r#"{
         "PIPELINE": {
             "CONFIGPATH": "/opt/homebrew/opt/senzing/er/resources/templates",
             "RESOURCEPATH": "/opt/homebrew/opt/senzing/er/resources",
             "SUPPORTPATH": "/opt/homebrew/opt/senzing/data"
-        },
-        "SQL": {"CONNECTION": "internal://"}
+        }
     }"#;
+    let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
 
-    // Initialize - SzEnvironmentCore is the only concrete type you use directly
-    let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
+    // One session per repository: its settings are the session groups (SQL, ER, ...)
+    let session = env
+        .session_builder()
+        .name("customers")
+        .settings(r#"{"SQL": {"CONNECTION": "internal://na:na@/customers"}}"#)
+        .open()?;
 
-    // All other interfaces are traits (Box<dyn SzEngine>, Box<dyn SzConfig>, etc.)
-    let engine = env.get_engine()?;
-    let config_mgr = env.get_config_manager()?;
-
-    // Register a data source via config
-    let config = config_mgr.create_config()?;
+    // Register a data source and make it the repository's default config
+    let config = env.create_config()?;
     config.register_data_source("CUSTOMERS")?;
-    let config_json = config.export()?;
-    config_mgr.set_default_config(&config_json, Some("Added CUSTOMERS"))?;
+    let config_mgr = session.get_config_manager()?;
+    let config_id = config_mgr.set_default_config(&config.export()?, Some("Added CUSTOMERS"))?;
+    session.reinitialize(config_id)?;
 
+    // Engines, config managers and diagnostics come from the session
+    let engine = session.get_engine()?;
     // Add a record
     let record = r#"{"NAME_FULL": "John Smith", "EMAIL_ADDRESS": "john@example.com"}"#;
     engine.add_record("CUSTOMERS", "CUST001", record, None)?;
@@ -166,20 +170,50 @@ fn main() -> SzResult<()> {
 }
 ```
 
-### Starting with a Specific Configuration
+### Sessions (v5)
 
-By default the engine and diagnostic start with the datastore's default configuration. To start them with another registered configuration (`Sz_initWithConfigID`, as `SzCoreEnvironment.newBuilder().configId(..)` does in the Java and C# SDKs), use the builder:
+One process holds one `SzEnvironmentCore` and any number of sessions, one per repository, each
+with its own ER config. The environment keeps only process-level parts (`get_product`,
+`get_logging`, `create_config`); everything that touches a repository lives on the session.
 
-```rust
-let env = SzEnvironmentCore::builder()
-    .module_name("my-app")
-    .settings(settings)
-    .config_id(config_id) // a ConfigId, or an Option<ConfigId>
-    .build()?;
-assert_eq!(env.get_active_config_id()?, config_id);
-```
-
-Native subsystems still initialize on first use, so an unregistered ID is reported by the first `get_engine()` or `get_diagnostic()`. `env.reinitialize(id)` switches a running environment: it re-inits the engine, and the diagnostic too if it is initialized. `env.get_config_id()` returns the ID in use (`None` = datastore default).
+- **Ownership.** The session owns what is derived from it, and nothing derived keeps it alive:
+  engines, config managers and diagnostics hold only the session handle. Dropping the session
+  closes it at once; calls through objects derived from it then fail with
+  `SzError::SessionClosed`. `session.close()` does the same and returns the native result; when a
+  call outlived the close timeout (SENZ9833, `Retryable`) the error gives the session back
+  (`into_session()`) so the close can be retried. Do not `?` that error: the session it carries
+  is dropped, and the drop closes again and waits a second timeout. Keep it and close it once the
+  call returns.
+- **Config per session.** `session_builder().config_id(id)` opens a session on a registered config
+  other than the repository default; `session.reinitialize(id)` switches one session in place
+  without touching the others; `session.get_active_config_id()` returns the one it runs.
+- **Destroy.** `env.destroy()` closes every open session, whoever still holds them. The runtime
+  settings cannot change for the life of the process (SENZ9814 after a destroy).
+- **Errors.** `SessionClosed` (SENZ9818), `SessionCapReached` (SENZ9819, past
+  `PIPELINE.MAX_CONCURRENT_SESSIONS`), `CloseInCall` (SENZ9820: close or drop inside a call on the
+  same session, such as a log callback; the session closes when that call exits) and
+  `SessionFaulted` (SENZ9824); SENZ9832/9833 are `Retryable`.
+- **Session cache (farms).** `SzSessionCache::new(env, settings_provider, idle)` serves a process
+  that can be asked for any repository: `get(repository)` opens the session on first use and hands
+  every caller the same `Arc`; at `PIPELINE.MAX_CONCURRENT_SESSIONS` it closes the least recently
+  used idle session and retries once, else returns `SessionCapReached`; `trim_idle()` closes
+  sessions idle past the limit (no background thread). A session is busy, never closed, while its
+  `Arc` is held elsewhere or a call on it runs (`session.calls_in_flight()`, counted by the SDK
+  across derived engines). A faulted session (`session.is_faulted()`, set when a call returns
+  SENZ9824) is restarted by the next `get`; `invalidate(repository)` sheds one on demand (call it
+  while still holding the failed session's `Arc`). A shed session that is still busy, or whose
+  close timed out, is retired: never handed out, closed by the first pass that finds it
+  free; a `get` of it meanwhile fails fast (`Retryable`, SENZ9833). The settings provider supplies
+  each repository's settings and credentials on open; the cache stores none. See
+  `examples/initialization/session_cache.rs`.
+- **Purge.** `diagnostic.purge_repository(id)` takes the `repositoryId` from
+  `get_repository_info()`; another ID is refused before anything is deleted (SENZ9825).
+- **Repository identity.** `"STORE": {"TENANT_UUID": "<uuid>"}` in the session settings gives a
+  new repository that UUID as its identity at the first open. An open with a UUID is refused
+  (SENZ9825, `Configuration`) when the repository already holds another identity, including one a
+  first open without a UUID generated; a malformed UUID is `BadInput` (SENZ9837). Without the
+  setting, the first open generates an identity and later opens accept it. `get_repository_info()`
+  reports it as `tenantUuid` (lowercase) beside `repositoryId`.
 
 ## Usage Pattern
 
@@ -188,6 +222,7 @@ The SDK follows a "concrete entry point, trait interfaces" pattern:
 | Component           | Type                               | Purpose                                          |
 | ------------------- | ---------------------------------- | ------------------------------------------------ |
 | `SzEnvironmentCore` | Concrete struct                    | Entry point - use `get_instance()` to initialize |
+| `SzSessionCore`     | Concrete struct                    | One repository - from `env.session_builder()`    |
 | `SzEngine`          | Trait (`Box<dyn SzEngine>`)        | Entity resolution operations                     |
 | `SzConfig`          | Trait (`Box<dyn SzConfig>`)        | Configuration editing                            |
 | `SzConfigManager`   | Trait (`Box<dyn SzConfigManager>`) | Configuration lifecycle                          |
@@ -222,13 +257,14 @@ The SDK includes comprehensive examples demonstrating various use cases:
 
 - **`check_datastore_performance`** - Performance benchmarking
 - **`engine_priming`** - Engine optimization
+- **`session_cache`** - Farm process: `SzSessionCache` opens sessions on demand and sheds idle ones
 
 ### Logging
 
 - **`verbose_toggle`** - Toggle verbosity at runtime from SIGUSR1/SIGUSR2 via a watcher thread
 - **`module_stats`** - Count log messages per module and level in a callback
 - **`stream_to_channel`** - Stream JSONL log lines to a dev console through a bounded channel
-- **`default_output_file`** - Send the default output to a file (truncate; append on Senzing >= 4.5.1/4.6.0)
+- **`default_output_file`** - Send the default output to a file (truncate, then append)
 - **`jsonl_file`** - Write the default output to a JSONL file
 - **`forward_to_log`** - Forward Senzing's records to the `log` crate (`cargo run --example forward_to_log --features log`)
 
@@ -471,76 +507,80 @@ let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::ge
 let logging = env.get_logging()?;
 let registration = logging.register(SzLogLevel::Info, |record| {
     println!("[{}] {} {}", record.level(), record.module(), record); // Bare: message text only
-})?;                                  // register BEFORE the engine is initialized (4.5.0)
-let engine = env.get_engine()?;       // initialization is logged to the callback
-// ... work ...
+})?;
+let session = ExampleEnvironment::open_session(&env, "my-repo")?; // the open is logged
+let engine = session.get_engine()?;
+// ... work ... (record.session() names the session a record came from)
 drop(engine);
-env.destroy()?;
-drop(registration);                   // unregister AFTER destroy (4.5.0)
+env.destroy()?;                       // closes the session
+drop(registration);
 
 logging.set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
-logging.set_default_format(SzLogFormat::Jsonl)?; // after the output on 4.5.0
-logging.set_default_log_level(SzLogLevel::Warn)?;           // safe at any time
+logging.set_default_format(SzLogFormat::Jsonl)?;
+logging.set_default_log_level(SzLogLevel::Warn)?;
 ```
 
-**Senzing 4.5.0 usage rule: change registrations, the default callback, output or format only
-while no engine threads are running — before the first engine initialization (`get_engine()` /
-`get_diagnostic()`) or after `destroy()`.** `set_default_log_level` / `get_effective_log_level`
-are safe at any time. Joining your own threads is not enough (Senzing's lock-watcher thread logs
-once the engine is initialized). The SDK does not enforce the rule; the full concurrency
-guarantees need the GDEV-4960 native fix.
+**Any call, any time, any thread.** Every `SzLogging` call (registering, unregistering, changing
+levels, replacing the default output, format or callback) may be made at any time, from any
+thread, including while other threads log and from inside a callback.
 
 **Recipes**
 
 | Goal | Call |
 |---|---|
 | Silence Senzing | `logging.set_default_output(SzLogOutput::Null)?` |
-| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?` (any time) |
-| JSONL to a file | `set_default_output(SzLogOutput::file(path))?` then `set_default_format(SzLogFormat::Jsonl)?` |
+| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?`, or `registration.set_level(SzLogLevel::Trace)?` for one callback |
+| JSONL to a file | `set_default_output(SzLogOutput::file(path))?` and `set_default_format(SzLogFormat::Jsonl)?` (either order) |
+| Keep earlier lines | `set_default_output(SzLogOutput::append_file(path))?` |
+| Logs of one request | `let capture = logging.capture_thread_logs(SzLogLevel::Debug)?; ...; capture.finish()` |
+| Route by repository | `record.session()` (JSONL lines carry `"session"`) |
 | Forward to the `log` crate | feature `log`: `let fwd = logging.forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
 | Callbacks as the only sink | `set_default_output(SzLogOutput::Null)?`, then `register(..)` / `forward_to_log(..)` |
 
 **Registrations:** bind them to a name — `let _ = logging.register(..)` drops (unregisters) it
 immediately. `SzLogCallbackOptions::new(level)` (and a bare `SzLogLevel`) uses the `Bare` format:
 the record carries level and module, so the message has no prefix. `set_default(level, closure)`
-makes a closure the default output.
+makes a closure the default output. `get_default_output` / `get_default_format` /
+`get_default_log_level` read the defaults back.
 
-**Flushing:** a file default output is flushed when the output is replaced or at process exit. On
-Senzing 4.5.0 `destroy()` does not flush it: call `set_default_output(..)` after `destroy()` before
-reading the file (Senzing >= 4.5.1 flushes at destroy). An unopenable path returns `BadInput`.
+**Closure lifetime:** native frees each closure exactly once, when nothing can call it any more.
+Dropping a registration outside a callback waits for in-flight calls, so the closure is gone when
+`drop` returns; inside a callback it returns at once and native frees the closure when the last
+call finishes. A replaced default callback is freed the same way.
 
-**`verbose_logging`:** each engine initialization re-applies the environment's `verbose_logging`
-level and the Legacy format to the default output unless you configured them first.
-`set_default_log_level`, `set_default_format` and `set_default_callback` count as configuration;
-`set_default_output` and `register*` do not.
+**Flushing:** a file default output is flushed when the output is replaced, when the environment
+is destroyed, and at process exit. A path native cannot open returns `BadInput`, and the previous
+output is kept.
+
+**`verbose_logging`:** environment initialization (`SzEnvironment_init`) applies the environment's
+`verbose_logging` level and the Legacy format to the default output unless you configured them
+first. `set_default_log_level`, `set_default_format` and `set_default_callback` count as
+configuration; `set_default_output` and `register*` do not. Opening a session does not touch
+logging.
 
 **Level names in files:** native spells levels its own way. JSONL `severity` is `trace`, `debug`,
 `info`, `warning`, `error`, `critical`; Legacy tags are `TRCE`, `DBUG`, `INFO`, `WARN`, `ERR`,
 `CRIT`. `SzLogLevel::as_str()` gives `TRACE`/`DEBUG`/`WARN`/..., so parse with
 `"warning".parse::<SzLogLevel>()` (case-insensitive) rather than comparing against `as_str()`.
 
-**Threads:** on 4.5.0, group records by `record.thread_hash()` (the per-thread handle);
-`thread_id()` needs Senzing >= 4.5.1. Thread-local registrations follow the OS thread.
+**Records** carry `timestamp()` (UTC), `thread_id()` (the OS thread), `session()` and the
+`thread_hash()` from the module. JSONL timestamps are UTC ISO-8601 with a trailing `Z`; Legacy and
+Default text use local time. Thread-local registrations follow the OS thread: drop them before
+the thread exits.
 
-**Callbacks** run on the logging thread, concurrently across threads: keep them fast and never
-call engine methods from them. A panic in a callback is caught at the FFI boundary. On 4.5.0,
-sink changes from inside a callback return an error, and dropping a registration inside a
-callback deactivates and leaks its closure (native may still be running it).
-
-**Needs Senzing >= 4.5.1 / 4.6.0** (returns `SzError::Configuration` naming the native function
-until then; record fields return `None`): `SzLogRegistration::set_level` / `level`,
-`get_default_output` / `get_default_format` / `get_default_log_level`,
-`SzLogOutput::append_file`, thread-local registrations (`register_thread_local*`,
-`capture_thread_logs`: 4.5.0 never delivers to them, GDEV-4960), record `timestamp()` /
-`thread_id()`, and UTC JSONL timestamps. Each stub is marked `SZ-FUTURE(<C function>)` in the
-source.
+**Callbacks** run on the logging thread, concurrently across threads: keep them fast, never call
+engine methods from them, and never close or drop a session or destroy the environment from them
+(a callback can run inside a call on that session: closing it there is `SzError::CloseInCall`).
+Messages logged while a callback runs are not delivered to callbacks again. A panic in a callback
+is caught at the FFI boundary.
 
 ## Database Isolation
 
 The SDK automatically provides database isolation for testing:
 
-- Uses `internal://` in-memory database (v4.3+) — no temp files or schema setup
-- Each environment gets its own ephemeral database
+- Uses `internal://na:na@/<name>` in-memory repositories — no temp files or schema setup
+- Each session name gets its own repository (`helpers::test_repo_settings(name)`); sessions on
+  different names are isolated
 - No manual database management required
 - Safe for concurrent test execution
 
@@ -548,7 +588,10 @@ The SDK automatically provides database isolation for testing:
 
 Senzing engine configuration is a JSON string passed to the initialization function. See the [Senzing engine configuration tutorial](https://www.senzing.com/docs/tutorials/senzing_engine_config/) for full details.
 
-The JSON contains `PIPELINE` paths and a `SQL` connection. For testing and examples,
+The JSON contains `PIPELINE` paths and a `SQL` connection. In v5 they split by tier: the
+runtime groups (`PIPELINE`, ...) go to `SzEnvironmentCore::get_instance`, and the session groups
+(`SQL`, `HYBRID`, `DATA_ENCRYPTION`, `ER`, `LDR`, `STORE`) go to `session_builder().settings(..)`;
+a group in the wrong tier is SENZ9810. For testing and examples,
 use `internal://` (v4.3+) for a zero-setup in-memory database. For production, use
 SQLite or a full database:
 

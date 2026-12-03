@@ -47,14 +47,14 @@ fn test_records() -> Vec<(&'static str, String)> {
 
 /// Registers the CUSTOMERS data source and activates the configuration in the
 /// current (still-live) environment so records can be added to it.
-fn register_data_source(env: &std::sync::Arc<SzEnvironmentCore>) -> SzResult<()> {
-    let config_mgr = env.get_config_manager()?;
-    let config = config_mgr.create_config()?;
+fn register_data_source(env: &SzEnvironmentCore, session: &SzSessionCore) -> SzResult<()> {
+    let config_mgr = session.get_config_manager()?;
+    let config = env.create_config()?;
     config.register_data_source(DATA_SOURCE)?;
     let definition = config.export()?;
     let config_id =
         config_mgr.set_default_config(&definition, Some("Snapshot test config with CUSTOMERS"))?;
-    env.reinitialize(config_id)?;
+    session.reinitialize(config_id)?;
     Ok(())
 }
 
@@ -112,9 +112,10 @@ fn test_snapshot_restore_roundtrip() -> SzResult<()> {
 
     // --- Phase 1: producer environment ---------------------------------------
     let env = ExampleEnvironment::initialize("sz-snapshot-roundtrip-source")?;
-    register_data_source(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-snapshot-roundtrip-source")?;
+    register_data_source(&env, &session)?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     for (record_id, record) in test_records() {
         engine.add_record(DATA_SOURCE, record_id, &record, None)?;
     }
@@ -132,16 +133,17 @@ fn test_snapshot_restore_roundtrip() -> SzResult<()> {
 
     // Snapshot the live datastore, then tear everything down. With internal://
     // this destroys the in-memory data completely.
-    env.export_datastore_snapshot(&snapshot_path)?;
+    export_datastore_snapshot(&session, &snapshot_path)?;
     assert!(snapshot_path.exists(), "snapshot file should be written");
     drop(engine);
     ExampleEnvironment::cleanup(env)?;
 
     // --- Phase 2: consumer environment (fresh, empty datastore) ---------------
     let restored = ExampleEnvironment::initialize("sz-snapshot-roundtrip-restore")?;
-    restored.import_datastore_snapshot(&snapshot_path)?;
+    let session = ExampleEnvironment::open_session(&restored, "sz-snapshot-roundtrip-restore")?;
+    import_datastore_snapshot(&session, &snapshot_path)?;
 
-    let restored_engine = restored.get_engine()?;
+    let restored_engine = session.get_engine()?;
     let restored_groups = entity_groups(restored_engine.as_ref())?;
 
     assert_eq!(
@@ -185,7 +187,8 @@ fn test_import_rejects_invalid_snapshot() -> SzResult<()> {
         .map_err(|e| SzError::bad_input(format!("write failed: {e}")))?;
 
     let env = ExampleEnvironment::initialize("sz-snapshot-invalid")?;
-    let result = env.import_datastore_snapshot(&bad_path);
+    let session = ExampleEnvironment::open_session(&env, "sz-snapshot-invalid")?;
+    let result = import_datastore_snapshot(&session, &bad_path);
     assert!(result.is_err(), "importing garbage must fail");
 
     ExampleEnvironment::cleanup(env)?;

@@ -34,7 +34,11 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment
     let environment = get_environment()?;
-    let engine = environment.get_engine()?;
+    let session = sz_rust_sdk::helpers::ExampleEnvironment::open_session(
+        &environment,
+        "redo_continuous_example",
+    )?;
+    let engine = session.get_engine()?;
 
     println!("✅ Environment initialized");
     println!(

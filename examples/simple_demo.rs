@@ -17,7 +17,8 @@ fn main() -> SzResult<()> {
 
     // Demonstrate working operations
     println!("2. Testing SDK components...");
-    let _ = demonstrate_components(&env);
+    let session = ExampleEnvironment::open_session(&env, "simple-demo")?;
+    let _ = demonstrate_components(&session);
 
     println!("\n🎯 Demo complete! This shows successful SDK operations:");
     println!("   • Initialize the Senzing SDK");
@@ -27,9 +28,9 @@ fn main() -> SzResult<()> {
     Ok(())
 }
 
-fn demonstrate_components(env: &std::sync::Arc<SzEnvironmentCore>) -> SzResult<()> {
+fn demonstrate_components(session: &SzSessionCore) -> SzResult<()> {
     // Focus on the engine component which works reliably
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     println!("   ✅ Engine component ready");
 
     // Test search operations

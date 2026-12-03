@@ -23,7 +23,7 @@ The Senzing Rust SDK provides safe, idiomatic Rust bindings to the Senzing Entit
 - **Performance Diagnostics**: Monitor and optimize system performance
 - **Database Management**: Handle database initialization and configuration
 - **Version Information**: Access product and license details
-- **Logging**: Route Senzing's native log output to a file, JSONL, your own closure, or the `log` crate (`SzLogging`, Senzing 4.5.0+)
+- **Logging**: Route Senzing's native log output to a file, JSONL, your own closure, or the `log` crate (`SzLogging`; records name their session)
 
 ## Example Use Cases and Prompts
 
@@ -116,11 +116,17 @@ The Senzing Rust SDK provides safe, idiomatic Rust bindings to the Senzing Entit
 ```rust
 // Standard initialization for applications
 let env = ExampleEnvironment::initialize("my-app")?;
-let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+let session = ExampleEnvironment::open_session(&env, "my-repo")?;
+let engine = session.get_engine()?;
 
-// Custom initialization with specific settings
-let settings = r#"{"PIPELINE":{"CONFIGPATH":"/etc/opt/senzing","RESOURCEPATH":"/opt/senzing/er/resources","SUPPORTPATH":"/opt/senzing/data"},"SQL":{"CONNECTION":"internal://"}}"#;
-let env = SzEnvironmentCore::new("my-app", &settings, true)?;
+// Custom initialization: runtime settings for the environment, session settings per repository
+let runtime = r#"{"PIPELINE":{"CONFIGPATH":"/etc/opt/senzing","RESOURCEPATH":"/opt/senzing/er/resources","SUPPORTPATH":"/opt/senzing/data"}}"#;
+let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
+let session = env
+    .session_builder()
+    .name("customers")
+    .settings(r#"{"SQL":{"CONNECTION":"internal://na:na@/customers"}}"#)
+    .open()?;
 ```
 
 ### Error Handling Pattern
@@ -139,12 +145,14 @@ match engine.add_record("CUSTOMERS", "CUST001", record_json, None) {
 ```rust
 fn process_entities() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("processor")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "processor")?;
+    let engine = session.get_engine()?;
 
     // Do work...
 
-    // Cleanup takes ownership of env
-    drop(engine);  // Drop components first
+    // Cleanup takes ownership of env; destroy closes any session still open
+    drop(engine);
+    session.close()?;
     ExampleEnvironment::cleanup(env)?;
     Ok(())
 }

@@ -13,7 +13,8 @@ use sz_rust_sdk::prelude::*;
 #[serial]
 fn test_add_record_invalid_data_source() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-invalid-ds-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-invalid-ds-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for invalid data source testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -26,7 +27,8 @@ fn test_add_record_invalid_data_source() -> SzResult<()> {
 #[serial]
 fn test_add_record_invalid_json() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-invalid-json-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-invalid-json-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for invalid JSON testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -39,7 +41,8 @@ fn test_add_record_invalid_json() -> SzResult<()> {
 #[serial]
 fn test_add_record_empty_record_id() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-empty-id-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-empty-id-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for empty record ID testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -52,7 +55,8 @@ fn test_add_record_empty_record_id() -> SzResult<()> {
 #[serial]
 fn test_add_record_missing_fields() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-missing-fields-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-missing-fields-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for missing fields testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +69,8 @@ fn test_add_record_missing_fields() -> SzResult<()> {
 #[serial]
 fn test_add_record_with_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-flags-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-flags-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -78,7 +83,8 @@ fn test_add_record_with_flags() -> SzResult<()> {
 #[serial]
 fn test_add_record_large_json() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-large-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-large-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for large JSON testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -91,7 +97,8 @@ fn test_add_record_large_json() -> SzResult<()> {
 #[serial]
 fn test_delete_record_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-delete-not-found-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-delete-not-found-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for delete not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -104,7 +111,8 @@ fn test_delete_record_not_found() -> SzResult<()> {
 #[serial]
 fn test_delete_record_invalid_data_source() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-delete-invalid-ds-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-delete-invalid-ds-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for delete invalid data source testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -117,7 +125,8 @@ fn test_delete_record_invalid_data_source() -> SzResult<()> {
 #[serial]
 fn test_delete_record_empty_parameters() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-delete-empty-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-delete-empty-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for delete empty parameters testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -130,7 +139,8 @@ fn test_delete_record_empty_parameters() -> SzResult<()> {
 #[serial]
 fn test_add_record_special_characters() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-unicode-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-unicode-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for special characters testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -143,7 +153,8 @@ fn test_add_record_special_characters() -> SzResult<()> {
 #[serial]
 fn test_sequential_write_operations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-sequential-write-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-sequential-write-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for sequential write operations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -156,7 +167,9 @@ fn test_sequential_write_operations() -> SzResult<()> {
 #[serial]
 fn test_write_operations_flag_combinations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-flags-comprehensive-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session =
+        ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-flags-comprehensive-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -170,7 +183,8 @@ fn test_write_operations_flag_combinations() -> SzResult<()> {
 #[serial]
 fn test_add_record_without_info_returns_no_info() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-noinfo-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-noinfo-test")?;
+    let engine = session.get_engine()?;
 
     let info = engine.add_record(
         "TEST",
@@ -193,7 +207,8 @@ fn test_add_record_without_info_returns_no_info() -> SzResult<()> {
 #[serial]
 fn test_add_record_with_info_returns_document() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-write-withinfo-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-write-withinfo-test")?;
+    let engine = session.get_engine()?;
 
     let info = engine.add_record(
         "TEST",
@@ -219,7 +234,8 @@ fn test_add_record_with_info_returns_document() -> SzResult<()> {
 #[serial]
 fn test_delete_record_info_dispatch() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("sz-rust-sdk-delete-info-dispatch-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-delete-info-dispatch-test")?;
+    let engine = session.get_engine()?;
 
     engine.add_record("TEST", "DEL_1", r#"{"NAME_FULL": "Delete Me"}"#, None)?;
     let no_info = engine.delete_record("TEST", "DEL_1", None)?;

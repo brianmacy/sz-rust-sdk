@@ -36,7 +36,8 @@ fn test_engine_with_registered_data_sources() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-data-source-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-data-source-test")?;
+    let engine = session.get_engine()?;
     // Test get entity by ID that doesn't exist - should return not found
     let result = engine.get_entity(99999.into(), Some(SzFlags::ENTITY_DEFAULT_FLAGS));
     assert!(result.is_err());
@@ -55,7 +56,8 @@ fn test_basic_record_operations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-record-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-record-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for record operations");
 
     ExampleEnvironment::cleanup(env)?;
@@ -71,7 +73,8 @@ fn test_record_invalid_json() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-invalid-json-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-invalid-json-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for JSON validation testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -87,7 +90,8 @@ fn test_engine_statistics() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-stats-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-stats-test")?;
+    let engine = session.get_engine()?;
     // Get engine stats
     let stats = engine.get_stats()?;
     // Should return valid stats JSON
@@ -113,7 +117,8 @@ fn test_engine_flag_combinations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-flags-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-flags-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for flag combination testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -129,7 +134,8 @@ fn test_sequential_operations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-sequential-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-sequential-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for sequential operations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -145,7 +151,8 @@ fn test_error_recovery() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-error-recovery-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-error-recovery-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for error recovery testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -161,7 +168,8 @@ fn test_engine_priming() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-priming-test")?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-priming-test")?;
+    let engine = session.get_engine()?;
     // Test engine priming - should succeed or be gracefully handled
     let result = engine.prime_engine();
 
@@ -193,7 +201,8 @@ fn test_entity_operations() -> SzResult<()> {
     let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-entity-test")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-entity-test")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for entity operations testing");
 
     ExampleEnvironment::cleanup(env)?;

@@ -27,23 +27,14 @@ if return_code != 0 {
 }
 ```
 
-### Error Code Mappings — Now Category-Based, Not Per-Code (2026-07-30)
+### Error Code Mappings — By libSz Category Name (v5 T16d, 2026-12-02)
 
-Previously the 456 error code→`SzError`-variant mappings were generated directly into
-`src/error_mappings_generated.rs` (one match arm per code). As of the `sz-rust-sdk-ffi` extraction,
-the code→category *classification* is generated (`src/error_category_generated.rs`, via the shared
-`sz_rust_sdk_ffi::codegen` generator also used by Senzing's in-tree Rust binding layer), and
-`map_error_code()`/`get_error_hierarchy()` are now **hand-written** in
-`src/error_category_bridge.rs` — a 13-arm exhaustive match over `SzErrorCategory` (one per error
-*class*, not per code). See `CODEGEN.md` for the full picture. Regenerate with:
-
-```bash
-cd tools/generate-error-mappings && cargo run
-```
-
-(a standalone Cargo project now, not a `sz-rust-sdk` example — see that directory's README.md).
-
-Source file: `~/dev/G2/dev/build/dist/sdk/szerrors.json`
+`map_error_code()`/`get_error_hierarchy()` (`src/error_category_bridge.rs`) ask libSz for the code's
+category name (`SzError_getCategory`) and map it to the `SzError` variant of that name, walking up
+the parents libSz lists (`SzError_getCategories`) to the nearest category with a variant; the
+hierarchy is that chain's categories without the root. No code or category table lives in this
+crate, so a new Senzing error code or category needs no change here. (History: per-code generated
+arms until 2026-07; a generated code->category table from `szerrors.json` until T16d.)
 
 ### Each FFI Component Has Its Own Error Functions
 

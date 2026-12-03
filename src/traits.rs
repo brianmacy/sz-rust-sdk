@@ -10,35 +10,40 @@ use crate::logging::{
 use crate::{error::SzResult, flags::SzFlags, types::*};
 use std::collections::HashSet;
 
-/// Main entry point and factory for Senzing SDK components.
+/// The process tier: one environment per process (v5).
 ///
-/// The `SzEnvironment` trait provides the primary interface for initializing
-/// the Senzing SDK and obtaining instances of other SDK components. This is
-/// the first interface you interact with when using the SDK.
+/// The environment initializes the runtime once (support and config paths, plugins, models,
+/// license, logging) and opens one [`SzSession`] per repository. Everything that touches a
+/// repository (engine, config manager, diagnostic, active config, reinitialize) lives on the
+/// session; the environment keeps only the process-level parts.
 ///
 /// # Example
 ///
 /// ```
-/// # use sz_rust_sdk::helpers::ExampleEnvironment;
+/// # use sz_rust_sdk::helpers::{ExampleEnvironment, test_repo_settings};
 /// # let env = ExampleEnvironment::initialize("doctest_sz_environment")?;
 /// use sz_rust_sdk::prelude::*;
 ///
-/// // Get component interfaces
-/// let engine = env.get_engine()?;
 /// let product = env.get_product()?;
+/// let session = env
+///     .session_builder()
+///     .name("doctest_sz_environment")
+///     .settings(&test_repo_settings("doctest_sz_environment"))
+///     .open()?;
+/// let config_manager = session.get_config_manager()?;
 /// # Ok::<(), SzError>(())
 /// ```
 ///
 /// # Singleton Pattern
 ///
 /// `SzEnvironmentCore` implements a singleton pattern. Multiple calls to
-/// `get_instance` with the same parameters return the same instance.
+/// `get_instance` with the same runtime settings return the same instance.
 pub trait SzEnvironment: Send + Sync {
     /// Checks if the environment has been destroyed.
     ///
     /// # Returns
     ///
-    /// `true` if `destroy()` has been called, `false` otherwise.
+    /// `true` once `destroy()` has run, `false` otherwise.
     ///
     /// # Examples
     ///
@@ -47,68 +52,14 @@ pub trait SzEnvironment: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_is_destroyed")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_is_destroyed")?;
     /// let destroyed = env.is_destroyed();
     /// assert!(!destroyed);
     /// # Ok::<(), SzError>(())
     /// ```
     fn is_destroyed(&self) -> bool;
 
-    /// Reinitializes the environment with a different configuration.
-    ///
-    /// Switches to a different registered configuration without destroying
-    /// the environment. This is thread-safe and can be called while other
-    /// operations are in progress.
-    ///
-    /// # Arguments
-    ///
-    /// * `config_id` - ID of a registered configuration to activate
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_reinitialize")?;
-    /// let config_id = env.get_active_config_id()?;
-    /// env.reinitialize(config_id)?;
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::NotFound` - Configuration ID does not exist
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    fn reinitialize(&self, config_id: ConfigId) -> SzResult<()>;
-
-    /// Gets the currently active configuration ID.
-    ///
-    /// # Returns
-    ///
-    /// The configuration ID currently in use by the engine.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_get_active_config_id")?;
-    /// let config_id = env.get_active_config_id()?;
-    /// println!("Active config ID: {}", config_id);
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    fn get_active_config_id(&self) -> SzResult<ConfigId>;
-
-    /// Gets the product interface for version and license information.
-    ///
-    /// # Returns
-    ///
-    /// An [`SzProduct`] instance for querying product information.
+    /// Gets the product interface for version and license information (process-level).
     ///
     /// # Examples
     ///
@@ -117,6 +68,7 @@ pub trait SzEnvironment: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_product")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_product")?;
     /// let product = env.get_product()?;
     /// let version = product.get_version()?;
     /// println!("Senzing version: {}", version);
@@ -128,149 +80,14 @@ pub trait SzEnvironment: Send + Sync {
     /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
     fn get_product(&self) -> SzResult<Box<dyn SzProduct>>;
 
-    /// Gets the engine interface for entity resolution operations.
-    ///
-    /// # Returns
-    ///
-    /// An [`SzEngine`] instance for adding records, searching, and analysis.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_get_engine")?;
-    /// let engine = env.get_engine()?;
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    fn get_engine(&self) -> SzResult<Box<dyn SzEngine>>;
-
-    /// Gets the configuration manager interface.
-    ///
-    /// # Returns
-    ///
-    /// An [`SzConfigManager`] instance for managing configuration versions.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_get_config_manager")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    fn get_config_manager(&self) -> SzResult<Box<dyn SzConfigManager>>;
-
-    /// Gets the diagnostic interface for system monitoring.
-    ///
-    /// # Returns
-    ///
-    /// An [`SzDiagnostic`] instance for performance testing and repository info.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_get_diagnostic")?;
-    /// let diagnostic = env.get_diagnostic()?;
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    fn get_diagnostic(&self) -> SzResult<Box<dyn SzDiagnostic>>;
-
-    /// Exports the current datastore contents to a single portable snapshot file.
-    ///
-    /// This writes a self-describing, version-checked snapshot that captures the
-    /// registered engine configuration plus every loaded record (with its original
-    /// mapped JSON). Restoring the snapshot into a fresh environment with
-    /// [`import_datastore_snapshot`](Self::import_datastore_snapshot) reproduces the
-    /// same entity-resolution state without needing the original input data.
-    ///
-    /// The primary motivation is the in-memory `internal://` datastore, which is
-    /// otherwise lost when the process exits — a snapshot lets a later process
-    /// warm-start from a previous run. The mechanism is datastore-agnostic, so it
-    /// works with any connection string.
-    ///
-    /// # Snapshot format and scope
-    ///
-    /// The snapshot is a newline-delimited JSON (`.szsnapshot`) stream: a manifest
-    /// line (format id, format version, SDK version, engine version, creation time),
-    /// a configuration line, then one line per record. Because records are stored as
-    /// their portable mapped JSON, the snapshot is CPU- and OS-independent.
-    ///
-    /// Restoring re-adds the records, so Senzing re-runs entity resolution on load.
-    /// Resolution is deterministic, so the restored entity IDs, match keys, and
-    /// scoring reproduce the source state. This does **not** persist opaque internal
-    /// indexes, so restore is not faster than the original load phase; when records
-    /// already carry precomputed `SEMANTIC_VALUE` embeddings, restore avoids
-    /// recomputing those embeddings.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Destination file path for the snapshot.
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    /// * `SzError::Configuration` - No configuration is registered to snapshot
-    /// * `SzError::BadInput` - The destination path cannot be written
-    fn export_datastore_snapshot(&self, path: &std::path::Path) -> SzResult<()>;
-
-    /// Restores datastore contents from a snapshot file created by
-    /// [`export_datastore_snapshot`](Self::export_datastore_snapshot).
-    ///
-    /// This must be called on a **fresh** environment before the engine has been
-    /// initialized (i.e. before the first [`get_engine`](Self::get_engine) call),
-    /// which is the supported warm-start flow for the `internal://` datastore. The
-    /// snapshot's configuration is registered as the default, then every record is
-    /// re-added so the engine re-resolves them into the same entities as the source.
-    ///
-    /// # Version checking
-    ///
-    /// The snapshot manifest is validated before any data is loaded. A snapshot
-    /// written by an incompatible SDK format version is rejected with a clear error
-    /// rather than being loaded into a potentially inconsistent state.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path to a snapshot file previously produced by
-    ///   [`export_datastore_snapshot`](Self::export_datastore_snapshot).
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
-    /// * `SzError::BadInput` - The file is missing, unreadable, or not a valid
-    ///   snapshot (wrong format id or incompatible format version)
-    fn import_datastore_snapshot(&self, path: &std::path::Path) -> SzResult<()>;
-
     /// Gets the logging interface: native libSzLogging callbacks, levels, formats and the default
     /// output.
     ///
-    /// Logging is process-global native state, so every [`SzLogging`] obtained here controls the
-    /// same native logger. This call performs no native initialization, so callbacks can be
-    /// registered **before** the first `get_engine()` (or any other component): that captures
-    /// initialization messages, and on Senzing 4.5.0 it is required (see
-    /// [the usage rule](crate::logging#the-senzing-450-usage-rule)). Registrations outlive
-    /// [`destroy`](crate::SzEnvironmentCore::destroy) and [`reinitialize`](Self::reinitialize).
-    ///
-    /// Unlike the other component getters it also works **after** `destroy`, which is when the
-    /// Senzing 4.5.0 usage rule allows changing registrations and the default output.
+    /// Logging is process-wide: one set of sinks, levels and callbacks for every session. Each
+    /// record names the session it was logged for ([`SzLogRecord::session`]), so one stream can
+    /// be filtered or routed by repository. This call performs no native initialization, so
+    /// callbacks can be registered before the environment starts (to capture its
+    /// initialization messages), and it also works after `destroy`.
     ///
     /// # Examples
     ///
@@ -281,13 +98,11 @@ pub trait SzEnvironment: Send + Sync {
     /// let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
     /// let logging = env.get_logging()?;
     /// let registration = logging.register(SzLogLevel::Info, |record| {
-    ///     eprintln!("{} {}", record.level(), record);
+    ///     eprintln!("{:?} {} {}", record.session(), record.level(), record);
     /// })?;
-    /// let engine = env.get_engine()?; // initialization messages reach the callback
-    /// // ... use the engine ...
-    /// drop(engine);
+    /// // ... open sessions and use them ...
     /// env.destroy()?;
-    /// drop(registration); // after destroy: nothing else is logging
+    /// drop(registration);
     /// # Ok::<(), SzError>(())
     /// ```
     ///
@@ -296,6 +111,171 @@ pub trait SzEnvironment: Send + Sync {
     /// None for [`SzEnvironmentCore`](crate::SzEnvironmentCore); the `SzResult` matches the other
     /// component getters.
     fn get_logging(&self) -> SzResult<Box<dyn SzLogging>>;
+
+    /// Starts a session on a repository: set its `name` and `settings` (the session groups:
+    /// `SQL`, `HYBRID`, `DATA_ENCRYPTION`, `ER`, `LDR`, `STORE`), optionally a `config_id`, then
+    /// [`open`](crate::SzSessionBuilder::open).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::{ExampleEnvironment, test_repo_settings};
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_session_builder")?;
+    /// let session = env
+    ///     .session_builder()
+    ///     .name("repoA")
+    ///     .settings(&test_repo_settings("repoA"))
+    ///     .open()?;
+    /// assert_eq!(session.name(), "repoA");
+    /// # Ok::<(), SzError>(())
+    /// ```
+    fn session_builder(&self) -> crate::core::SzSessionBuilder<'_>;
+
+    /// Creates a new in-memory configuration from the template (process-level: it needs only
+    /// `PIPELINE.RESOURCEPATH`, no session and no datastore).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_create_config")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_create_config")?;
+    /// let config = env.create_config()?;
+    /// let json = config.export()?;
+    /// assert!(!json.is_empty());
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::EnvironmentDestroyed` - Environment was destroyed
+    fn create_config(&self) -> SzResult<Box<dyn SzConfig>>;
+
+    /// Creates an in-memory configuration from a JSON definition (e.g. from
+    /// [`SzConfig::export`]). Process-level, like [`create_config`](Self::create_config).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_create_config_from_def")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_create_config_from_def")?;
+    /// let json = env.create_config()?.export()?;
+    /// let config = env.create_config_from_definition(&json)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::BadInput` - Invalid JSON or configuration format
+    fn create_config_from_definition(&self, config_definition: &str)
+    -> SzResult<Box<dyn SzConfig>>;
+}
+
+/// The repository tier: one session per repository, N per process (v5).
+///
+/// A session carries the repository's connectivity, its ER config and reinit. Obtain one with
+/// [`SzEnvironment::session_builder`]. Everything derived from a session (engine, config manager,
+/// diagnostic, export handles) holds only the session handle: it never keeps the session alive,
+/// and fails with [`SzError::SessionClosed`](crate::SzError::SessionClosed) once the session is
+/// closed.
+pub trait SzSession: Send + Sync {
+    /// The session's name, as given to the builder (unique among the open sessions).
+    fn name(&self) -> &str;
+
+    /// Gets the engine of this session's repository.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_get_engine")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_engine")?;
+    /// let engine = session.get_engine()?;
+    /// let stats = engine.get_stats()?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    fn get_engine(&self) -> SzResult<Box<dyn SzEngine>>;
+
+    /// Gets the config manager of this session's repository. It works on an empty repository
+    /// (no config registered yet), so the first config can be registered through it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_get_config_manager")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_config_manager")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let default_id = config_mgr.get_default_config_id()?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    fn get_config_manager(&self) -> SzResult<Box<dyn SzConfigManager>>;
+
+    /// Gets the diagnostic of this session's repository.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_get_diagnostic")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_diagnostic")?;
+    /// let diagnostic = session.get_diagnostic()?;
+    /// let info = diagnostic.get_repository_info()?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    fn get_diagnostic(&self) -> SzResult<Box<dyn SzDiagnostic>>;
+
+    /// The ID of the config this session runs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_get_active_config_id")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_active_config_id")?;
+    /// let config_id = session.get_active_config_id()?;
+    /// assert!(config_id > 0);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// SENZ9836 (a `Configuration` error) while the session runs no config: its repository had no
+    /// registered config when it opened, and it was not reinitialized since.
+    fn get_active_config_id(&self) -> SzResult<ConfigId>;
+
+    /// Switches this session to the registered config `config_id` (0: the repository's current
+    /// default) in place. Calls in flight finish on the config they started with; other sessions
+    /// are unaffected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let env = ExampleEnvironment::initialize("doctest_reinitialize")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_reinitialize")?;
+    /// let config_id = session.get_config_manager()?.get_default_config_id()?;
+    /// session.reinitialize(config_id)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    fn reinitialize(&self, config_id: ConfigId) -> SzResult<()>;
 }
 
 /// Core entity resolution engine operations.
@@ -309,9 +289,10 @@ pub trait SzEnvironment: Send + Sync {
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_engine")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_engine")?;
 /// use sz_rust_sdk::prelude::*;
 ///
-/// let engine = env.get_engine()?;
+/// let engine = session.get_engine()?;
 /// # Ok::<(), SzError>(())
 /// ```
 pub trait SzEngine: Send + Sync {
@@ -327,7 +308,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_prime_engine")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_prime_engine")?;
+    /// let engine = session.get_engine()?;
     ///
     /// engine.prime_engine()?;
     /// # Ok::<(), SzError>(())
@@ -354,7 +336,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_stats")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_stats")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let stats = engine.get_stats()?;
     /// assert!(!stats.is_empty());
@@ -385,7 +368,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_add_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_add_record")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let record = r#"{"NAME_FULL": "John Smith", "ADDR_FULL": "123 Main St"}"#;
     /// let result = engine.add_record("TEST", "ADD_1001", record, None)?;
@@ -399,7 +383,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_add_record_flags")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_add_record_flags")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let record = r#"{"NAME_FULL": "Jane Doe", "EMAIL": "jane@example.com"}"#;
     /// let result = engine.add_record(
@@ -445,7 +430,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_record_preview")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_record_preview")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let record = r#"{"NAME_FULL": "John Smith", "ADDR_FULL": "123 Main St"}"#;
     /// let preview = engine.get_record_preview(record, None)?;
@@ -479,7 +465,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_delete_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_delete_record")?;
+    /// let engine = session.get_engine()?;
     ///
     /// // First add a record, then delete it
     /// # engine.add_record("TEST", "DEL_1001",
@@ -521,7 +508,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_reevaluate_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_reevaluate_record")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "REEV_REC_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -560,7 +548,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_reevaluate_entity")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_reevaluate_entity")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "REEV_ENT_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # let result = engine.get_entity(
@@ -605,7 +594,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_search")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_search")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let attrs = r#"{"NAME_FULL": "John Smith"}"#;
     /// let results = engine.search_by_attributes(attrs, None, None)?;
@@ -645,7 +635,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_why_search")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_why_search")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "WHYS_1001",
     /// #     r#"{"NAME_FULL": "John Smith", "ADDR_FULL": "123 Main St"}"#, None)?;
     /// # let result = engine.get_entity(
@@ -695,7 +686,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_entity")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_entity")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "ENT_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -728,7 +720,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_record")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "REC_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -768,7 +761,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_find_interesting")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_find_interesting")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "INT_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -810,7 +804,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_find_path_by_entity_id")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_find_path_by_entity_id")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "PATH_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # engine.add_record("TEST", "PATH_1002",
@@ -868,7 +863,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_find_path_by_record_id")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_find_path_by_record_id")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "FPBR_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # engine.add_record("TEST", "FPBR_1002",
@@ -918,7 +914,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_find_network_by_entity_id")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_find_network_by_entity_id")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "NET_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # let r1 = engine.get_entity(
@@ -964,7 +961,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_find_network_by_record_id")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_find_network_by_record_id")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "FNBR_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -1005,7 +1003,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_why_entities")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_why_entities")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "WHYE_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # engine.add_record("TEST", "WHYE_1002",
@@ -1057,7 +1056,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_why_records")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_why_records")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "WHYR_1001",
     /// #     r#"{"NAME_FULL": "John Smith", "ADDR_FULL": "123 Main St"}"#, None)?;
     /// # engine.add_record("TEST", "WHYR_1002",
@@ -1097,7 +1097,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_why_record_in_entity")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_why_record_in_entity")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "WRIE_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     ///
@@ -1132,7 +1133,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_how_entity")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_how_entity")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "HOW_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # let result = engine.get_entity(
@@ -1168,7 +1170,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_virtual_entity")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_virtual_entity")?;
+    /// let engine = session.get_engine()?;
     /// # engine.add_record("TEST", "VIRT_1001",
     /// #     r#"{"NAME_FULL": "John Smith"}"#, None)?;
     /// # engine.add_record("TEST", "VIRT_1002",
@@ -1208,7 +1211,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_process_redo_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_process_redo_record")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let redo = engine.get_redo_record()?;
     /// if !redo.is_empty() {
@@ -1237,7 +1241,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_redo_record")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_redo_record")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let redo = engine.get_redo_record()?;
     /// if redo.is_empty() {
@@ -1260,7 +1265,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_count_redo_records")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_count_redo_records")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let count = engine.count_redo_records()?;
     /// println!("Pending redo records: {}", count);
@@ -1290,7 +1296,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_export")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_export")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let handle = engine.export_json_entity_report(None)?;
     /// loop {
@@ -1325,7 +1332,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_export_csv")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_export_csv")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let handle = engine.export_csv_entity_report(
     ///     "RESOLVED_ENTITY_ID,RELATED_ENTITY_ID,MATCH_LEVEL_CODE",
@@ -1366,7 +1374,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_fetch_next")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_fetch_next")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let handle = engine.export_json_entity_report(None)?;
     /// let chunk = engine.fetch_next(handle)?;
@@ -1391,7 +1400,8 @@ pub trait SzEngine: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_close_export_report")?;
-    /// let engine = env.get_engine()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_close_export_report")?;
+    /// let engine = session.get_engine()?;
     ///
     /// let handle = engine.export_json_entity_report(None)?;
     /// // ... fetch data ...
@@ -1413,13 +1423,14 @@ pub trait SzEngine: Send + Sync {
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_config")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_config")?;
 /// use sz_rust_sdk::prelude::*;
 ///
-/// let config_mgr = env.get_config_manager()?;
-/// let config = config_mgr.create_config()?;
+/// let config_mgr = session.get_config_manager()?;
+/// let config = env.create_config()?;
 /// # Ok::<(), SzError>(())
 /// ```
-pub trait SzConfig {
+pub trait SzConfig: Send + Sync {
     /// Exports the complete configuration as JSON.
     ///
     /// Returns the full configuration definition that can be saved, modified,
@@ -1436,8 +1447,9 @@ pub trait SzConfig {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_config_export")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_config_export")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// let json = config.export()?;
     /// assert!(!json.is_empty());
     /// # Ok::<(), SzError>(())
@@ -1459,8 +1471,9 @@ pub trait SzConfig {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_data_source_registry")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_data_source_registry")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// let registry = config.get_data_source_registry()?;
     /// println!("Data sources: {}", registry);
     /// # Ok::<(), SzError>(())
@@ -1487,8 +1500,9 @@ pub trait SzConfig {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_register_data_source")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register_data_source")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// let result = config.register_data_source("VENDORS")?;
     /// println!("Registered: {}", result);
     /// // Clean up by unregistering
@@ -1517,8 +1531,9 @@ pub trait SzConfig {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_unregister_data_source")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_unregister_data_source")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// # config.register_data_source("TEMP_SOURCE")?;
     /// config.unregister_data_source("TEMP_SOURCE")?;
     /// # Ok::<(), SzError>(())
@@ -1541,36 +1556,13 @@ pub trait SzConfig {
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_config_manager")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_config_manager")?;
 /// use sz_rust_sdk::prelude::*;
 ///
-/// let config_mgr = env.get_config_manager()?;
+/// let config_mgr = session.get_config_manager()?;
 /// # Ok::<(), SzError>(())
 /// ```
-pub trait SzConfigManager {
-    /// Creates a new configuration instance from the default template.
-    ///
-    /// Returns a configuration object that can be modified (e.g., adding data sources)
-    /// before being registered and activated.
-    ///
-    /// # Returns
-    ///
-    /// A new [`SzConfig`] instance based on the default configuration template.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_create_config")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
-    /// let json = config.export()?;
-    /// assert!(!json.is_empty());
-    /// # Ok::<(), SzError>(())
-    /// ```
-    fn create_config(&self) -> SzResult<Box<dyn SzConfig>>;
-
+pub trait SzConfigManager: Send + Sync {
     /// Creates a configuration from an existing registered configuration.
     ///
     /// Loads a previously registered configuration for viewing or modification.
@@ -1590,7 +1582,8 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_create_config_from_id")?;
-    /// let config_mgr = env.get_config_manager()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_create_config_from_id")?;
+    /// let config_mgr = session.get_config_manager()?;
     /// let config_id = config_mgr.get_default_config_id()?;
     /// let config = config_mgr.create_config_from_id(config_id)?;
     /// let json = config.export()?;
@@ -1602,39 +1595,6 @@ pub trait SzConfigManager {
     ///
     /// * `SzError::NotFound` - Configuration ID does not exist
     fn create_config_from_id(&self, config_id: ConfigId) -> SzResult<Box<dyn SzConfig>>;
-
-    /// Creates a configuration from a JSON definition string.
-    ///
-    /// Parses a configuration JSON (e.g., from a file or `SzConfig::export()`)
-    /// into a configuration object.
-    ///
-    /// # Arguments
-    ///
-    /// * `config_definition` - JSON string containing the configuration
-    ///
-    /// # Returns
-    ///
-    /// An [`SzConfig`] instance with the parsed configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
-    /// use sz_rust_sdk::prelude::*;
-    ///
-    /// # let env = ExampleEnvironment::initialize("doctest_create_config_from_def")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
-    /// let json = config.export()?;
-    /// let config2 = config_mgr.create_config_from_definition(&json)?;
-    /// # Ok::<(), SzError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// * `SzError::BadInput` - Invalid JSON or configuration format
-    fn create_config_from_definition(&self, config_definition: &str)
-    -> SzResult<Box<dyn SzConfig>>;
 
     /// Gets the configuration registry.
     ///
@@ -1651,7 +1611,8 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_config_registry")?;
-    /// let config_mgr = env.get_config_manager()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_config_registry")?;
+    /// let config_mgr = session.get_config_manager()?;
     /// let registry = config_mgr.get_config_registry()?;
     /// println!("Registered configs: {}", registry);
     /// # Ok::<(), SzError>(())
@@ -1671,7 +1632,8 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_default_config_id")?;
-    /// let config_mgr = env.get_config_manager()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_default_config_id")?;
+    /// let config_mgr = session.get_config_manager()?;
     /// let config_id = config_mgr.get_default_config_id()?;
     /// println!("Default config ID: {}", config_id);
     /// # Ok::<(), SzError>(())
@@ -1699,8 +1661,9 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_register_config")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register_config")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// let config_json = config.export()?;
     /// let config_id = config_mgr.register_config(&config_json, Some("Test config"))?;
     /// println!("Registered config ID: {}", config_id);
@@ -1730,9 +1693,10 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_replace_default_config_id")?;
-    /// let config_mgr = env.get_config_manager()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_replace_default_config_id")?;
+    /// let config_mgr = session.get_config_manager()?;
     /// let current_id = config_mgr.get_default_config_id()?;
-    /// let config = config_mgr.create_config()?;
+    /// let config = env.create_config()?;
     /// let config_json = config.export()?;
     /// let new_id = config_mgr.register_config(&config_json, Some("Replacement config"))?;
     /// config_mgr.replace_default_config_id(current_id, new_id)?;
@@ -1769,8 +1733,9 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_config")?;
-    /// let config_mgr = env.get_config_manager()?;
-    /// let config = config_mgr.create_config()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_config")?;
+    /// let config_mgr = session.get_config_manager()?;
+    /// let config = env.create_config()?;
     /// let config_json = config.export()?;
     /// let config_id = config_mgr.set_default_config(&config_json, Some("New default"))?;
     /// println!("New default config ID: {}", config_id);
@@ -1798,7 +1763,8 @@ pub trait SzConfigManager {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_config_id")?;
-    /// let config_mgr = env.get_config_manager()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_config_id")?;
+    /// let config_mgr = session.get_config_manager()?;
     /// let config_id = config_mgr.get_default_config_id()?;
     /// config_mgr.set_default_config_id(config_id)?;
     /// # Ok::<(), SzError>(())
@@ -1808,6 +1774,19 @@ pub trait SzConfigManager {
     ///
     /// * `SzError::NotFound` - Configuration ID does not exist
     fn set_default_config_id(&self, config_id: ConfigId) -> SzResult<()>;
+
+    /// Checks that this process can run `config_definition` (v5): its metaphone version (and
+    /// cross-script key policy) must match the one this process recorded when a session first
+    /// loaded a config. Before any session loaded a config every version passes, and the check
+    /// records nothing.
+    ///
+    /// Run it before making a config the default (snapshot import does), so a repository is never
+    /// left with a default config this process cannot open.
+    ///
+    /// # Errors
+    ///
+    /// SENZ9816 (metaphone) or SENZ9817 (cross-script key policy) as `Configuration` errors.
+    fn check_config_for_process(&self, config_definition: &str) -> SzResult<()>;
 }
 
 /// System diagnostics and monitoring.
@@ -1820,9 +1799,10 @@ pub trait SzConfigManager {
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_diagnostic")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_diagnostic")?;
 /// use sz_rust_sdk::prelude::*;
 ///
-/// let diagnostic = env.get_diagnostic()?;
+/// let diagnostic = session.get_diagnostic()?;
 /// # Ok::<(), SzError>(())
 /// ```
 pub trait SzDiagnostic: Send + Sync {
@@ -1846,7 +1826,8 @@ pub trait SzDiagnostic: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_check_repo_perf")?;
-    /// let diagnostic = env.get_diagnostic()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_check_repo_perf")?;
+    /// let diagnostic = session.get_diagnostic()?;
     /// let result = diagnostic.check_repository_performance(1)?;
     /// println!("Performance: {}", result);
     /// # Ok::<(), SzError>(())
@@ -1877,7 +1858,8 @@ pub trait SzDiagnostic: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_feature")?;
-    /// let diagnostic = env.get_diagnostic()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_feature")?;
+    /// let diagnostic = session.get_diagnostic()?;
     /// let feature_id = 1; // obtained from entity resolution results
     /// let result = diagnostic.get_feature(feature_id)?;
     /// println!("Feature: {}", result);
@@ -1905,22 +1887,25 @@ pub trait SzDiagnostic: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_repository_info")?;
-    /// let diagnostic = env.get_diagnostic()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_repository_info")?;
+    /// let diagnostic = session.get_diagnostic()?;
     /// let info = diagnostic.get_repository_info()?;
     /// println!("Repository info: {}", info);
     /// # Ok::<(), SzError>(())
     /// ```
     fn get_repository_info(&self) -> SzResult<JsonString>;
 
-    /// Purges all entity data from the repository.
+    /// Purges all entity data from this session's repository.
     ///
-    /// Removes all records and entities while preserving configuration.
-    /// Use with caution - this operation is irreversible.
+    /// Removes all records, entities and redo messages while preserving configuration. Other
+    /// calls on the session wait for it; calls on other sessions do not.
     ///
     /// # Warning
     ///
-    /// This permanently deletes all entity resolution data. Configuration
-    /// and data source definitions are preserved.
+    /// This permanently deletes all entity resolution data. Name the repository you mean to
+    /// purge: `expected_repository_id` must be the `repositoryId` of
+    /// [`get_repository_info`](Self::get_repository_info). Another ID is refused before anything
+    /// is deleted (SENZ9825), so a session pointed at the wrong datastore cannot wipe it.
     ///
     /// # Examples
     ///
@@ -1929,11 +1914,13 @@ pub trait SzDiagnostic: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_purge_repository")?;
-    /// let diagnostic = env.get_diagnostic()?;
-    /// diagnostic.purge_repository()?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_purge_repository")?;
+    /// let diagnostic = session.get_diagnostic()?;
+    /// let info: serde_json::Value = serde_json::from_str(&diagnostic.get_repository_info()?)?;
+    /// diagnostic.purge_repository(info["repositoryId"].as_str().unwrap_or_default())?;
     /// # Ok::<(), SzError>(())
     /// ```
-    fn purge_repository(&self) -> SzResult<()>;
+    fn purge_repository(&self, expected_repository_id: &str) -> SzResult<()>;
 }
 
 /// Product version and license information.
@@ -1946,6 +1933,7 @@ pub trait SzDiagnostic: Send + Sync {
 /// ```
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_product")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_product")?;
 /// use sz_rust_sdk::prelude::*;
 ///
 /// let product = env.get_product()?;
@@ -1968,6 +1956,7 @@ pub trait SzProduct: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_license")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_license")?;
     /// let product = env.get_product()?;
     /// let license = product.get_license()?;
     /// println!("License: {}", license);
@@ -1990,6 +1979,7 @@ pub trait SzProduct: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_get_version")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_version")?;
     /// let product = env.get_product()?;
     /// let version = product.get_version()?;
     /// println!("Version: {}", version);
@@ -2001,15 +1991,12 @@ pub trait SzProduct: Send + Sync {
 /// Senzing native logging (libSzLogging).
 ///
 /// All state lives in native: each method is one native call, and each registration is its own
-/// native registration. Binds the Senzing 4.5.0 API; methods that need Senzing >= 4.5.1 / 4.6.0
-/// return `SzError::Configuration` until then. See [`crate::logging`] for the callback rules, the
-/// closure lifetime and `verbose_logging`.
+/// native registration. Every method may be called at any time, from any thread, including from
+/// inside a callback. See [`crate::logging`] for the callback rules, the closure lifetime and
+/// `verbose_logging`.
 ///
-/// **Senzing 4.5.0 usage rule:** change registrations, the default callback, the default output or
-/// the default format only while no engine threads are running: before the first engine
-/// initialization or after `destroy()`. [`set_default_log_level`](Self::set_default_log_level) and
-/// [`get_effective_log_level`](Self::get_effective_log_level) are safe at any time. The full
-/// concurrency guarantees need the GDEV-4960 native fix.
+/// **A callback must not close or drop a session, or destroy the environment** (it can run inside
+/// a call on that session: see [`SzError::CloseInCall`](crate::SzError::CloseInCall)).
 ///
 /// The object-safe methods take a boxed [`SzLogCallback`]; the closure forms are on
 /// [`SzLoggingExt`] (in the prelude).
@@ -2019,6 +2006,7 @@ pub trait SzProduct: Send + Sync {
 /// ```no_run
 /// # use sz_rust_sdk::helpers::ExampleEnvironment;
 /// # let env = ExampleEnvironment::initialize("doctest_sz_logging")?;
+/// # let session = ExampleEnvironment::open_session(&env, "doctest_sz_logging")?;
 /// use sz_rust_sdk::prelude::*;
 ///
 /// let logging = env.get_logging()?;
@@ -2027,14 +2015,19 @@ pub trait SzProduct: Send + Sync {
 pub trait SzLogging: Send + Sync {
     /// Registers a callback for messages from every thread.
     ///
-    /// Uses `SzLogging_registerCallbackWithFormat`. The returned [`SzLogRegistration`] unregisters
-    /// on drop. While it lives, native lowers the effective level to `options.min_level` if needed.
+    /// Uses `SzLogging_registerCallbackEx` (process scope, with the release hook). The returned
+    /// [`SzLogRegistration`] unregisters on drop. While it lives, native lowers the effective level
+    /// to `options.min_level` if needed.
+    ///
+    /// The callback must not call engine methods, and must not close or drop a session or destroy
+    /// the environment (see the [callback rules](crate::logging#callback-rules)).
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_register_callback")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register_callback")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2046,7 +2039,6 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
     /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
     fn register_callback(
         &self,
@@ -2054,12 +2046,8 @@ pub trait SzLogging: Send + Sync {
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration>;
 
-    /// Registers a callback for messages logged on the **calling OS thread** only.
-    ///
-    /// **Requires Senzing >= 4.5.1 / 4.6.0.** Senzing 4.5.0 accepts a thread-local registration
-    /// but never delivers to it (fixed by GDEV-4960), so on 4.5.0 this returns
-    /// `SzError::Configuration` rather than registering a callback that never fires. Until then,
-    /// register a process-wide callback and group records by [`SzLogRecord::thread_hash`].
+    /// Registers a callback for messages logged on the **calling OS thread** only
+    /// (`SzLogging_registerCallbackEx` with `SZ_LOG_SCOPE_THREAD`).
     ///
     /// The registration follows the OS thread: work the engine does on its own threads is not
     /// delivered, and the registration stays registered after its thread exits while OS thread ids
@@ -2071,10 +2059,10 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_register_thread_local")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register_thread_local")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
-    /// // Senzing >= 4.5.1 / 4.6.0; on 4.5.0 this returns SzError::Configuration.
     /// let registration = logging.register_thread_local_callback(
     ///     SzLogLevel::Debug.into(),
     ///     Box::new(|r| eprintln!("this thread: {r}")),
@@ -2085,8 +2073,6 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - on Senzing 4.5.0 (thread-local delivery needs the GDEV-4960
-    ///   fix in Senzing >= 4.5.1 / 4.6.0)
     /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
     fn register_thread_local_callback(
         &self,
@@ -2094,19 +2080,18 @@ pub trait SzLogging: Send + Sync {
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration>;
 
-    /// Makes `callback` the default output, at `options.min_level` and in `options.format`
-    /// (`SzLogging_setDefaultCallback`, then `SzLogging_setDefaultFormatter` for a format other than
-    /// `Legacy`).
+    /// Makes `callback` the default output, at `options.min_level` and in `options.format`, in one
+    /// call (`SzLogging_setDefaultCallbackEx`).
     ///
     /// There is no handle: the callback stays until [`set_default_output`](Self::set_default_output)
-    /// or another `set_default_callback` replaces it. On Senzing 4.5.0 the replaced closure is
-    /// leaked (there is no release hook), so set a default callback once rather than repeatedly.
+    /// or another `set_default_callback` replaces it; native then drops the replaced closure.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_callback")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_callback")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2117,25 +2102,20 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn set_default_callback(
         &self,
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<()>;
 
-    /// Sets the default output (`SzLogging_setDefaultOutput`). The default level is kept. On
-    /// Senzing 4.5.0 the default format resets to `Legacy`, so call
-    /// [`set_default_format`](Self::set_default_format) **after** this.
+    /// Sets the default output (`SzLogging_setDefaultOutput`). The default level and format are
+    /// kept. A file is created with any missing parent directories; [`SzLogOutput::file`] truncates
+    /// it and [`SzLogOutput::append_file`] keeps its content. If native cannot open the file it logs
+    /// an ERROR, keeps the previous output and this returns `BadInput`.
     ///
-    /// For a file, the SDK first opens the path for append (creating it and any missing parent
-    /// directories, as native does) and returns `BadInput` if that fails: Senzing 4.5.0 reports no
-    /// status, so this is the only way to report an unusable path. The previous output is kept.
-    ///
-    /// **Flushing:** a file output is flushed when the output is replaced (any call to this method)
-    /// or at process exit. On Senzing 4.5.0 `destroy()` does not flush it, so call
-    /// `set_default_output(..)` after `destroy()` before reading the file (Senzing >= 4.5.1 flushes
-    /// at destroy).
+    /// **Flushing:** a file output is flushed when the output is replaced (any call to this
+    /// method), when the environment is destroyed, and at process exit.
     ///
     /// When registered callbacks are your only sink, set [`SzLogOutput::Null`] so messages are not
     /// also written to stderr.
@@ -2145,6 +2125,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_output")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_output")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2155,10 +2136,9 @@ pub trait SzLogging: Send + Sync {
     /// # Errors
     ///
     /// * `SzError::BadInput` - [`SzLogOutput::Callback`] (get-only), an empty path, a path with a
-    ///   NUL byte, or a file that cannot be opened for writing (the message names the path and the
-    ///   I/O error)
-    /// * `SzError::Configuration` - append mode ([`SzLogOutput::append_file`]), or called from inside
-    ///   a log callback (both need Senzing >= 4.5.1 / 4.6.0)
+    ///   NUL byte, or a file native cannot open (the message names the path; the previous output is
+    ///   kept)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn set_default_output(&self, output: SzLogOutput) -> SzResult<()>;
 
     /// The current default output (`SzLogging_getDefaultOutput`), including a file's path and mode.
@@ -2168,6 +2148,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_get_default_output")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_default_output")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2179,12 +2160,11 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultOutput`)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn get_default_output(&self) -> SzResult<SzLogOutput>;
 
     /// Sets the default output's format (`SzLogging_setDefaultFormatter`). Registered callbacks keep
-    /// their own format. On Senzing 4.5.0, [`set_default_output`](Self::set_default_output) resets
-    /// it to `Legacy`, so set the output first.
+    /// their own format, and [`set_default_output`](Self::set_default_output) keeps this one.
     ///
     /// Marks native logging as user-configured: from then on an init's `verbose_logging` no longer
     /// changes the default level or format.
@@ -2194,6 +2174,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_format")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_format")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2203,7 +2184,7 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn set_default_format(&self, format: SzLogFormat) -> SzResult<()>;
 
     /// The default output's format (`SzLogging_getDefaultFormatter`).
@@ -2213,6 +2194,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_get_default_format")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_default_format")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2222,7 +2204,7 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultFormatter`)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn get_default_format(&self) -> SzResult<SzLogFormat>;
 
     /// Sets the default output's level (`SzLogging_setLogLevel`). Registered callbacks keep their
@@ -2236,6 +2218,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_log_level")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_log_level")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2245,7 +2228,7 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// None on Senzing 4.5.0 (the native call returns no status).
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn set_default_log_level(&self, level: SzLogLevel) -> SzResult<()>;
 
     /// The default output's level, exactly what [`set_default_log_level`](Self::set_default_log_level) set
@@ -2256,6 +2239,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_get_default_log_level")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_default_log_level")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2266,7 +2250,7 @@ pub trait SzLogging: Send + Sync {
     ///
     /// # Errors
     ///
-    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultLogLevel`)
+    /// * `SzError::Unrecoverable` - process exit in progress
     fn get_default_log_level(&self) -> SzResult<SzLogLevel>;
 
     /// The effective level (`SzLogging_getLogLevel`): the minimum over the default output and every
@@ -2277,6 +2261,7 @@ pub trait SzLogging: Send + Sync {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_get_effective_log_level")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_get_effective_log_level")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2311,6 +2296,7 @@ pub trait SzLoggingExt: SzLogging {
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_register")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register")?;
     /// use sz_rust_sdk::prelude::*;
     /// use std::sync::mpsc;
     ///
@@ -2342,17 +2328,15 @@ pub trait SzLoggingExt: SzLogging {
 
     /// [`register_thread_local_callback`](SzLogging::register_thread_local_callback) with a closure.
     ///
-    /// **Requires Senzing >= 4.5.1 / 4.6.0**; returns `SzError::Configuration` on 4.5.0.
-    ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_register_thread_local_ext")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_register_thread_local_ext")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
-    /// // Senzing >= 4.5.1 / 4.6.0; on 4.5.0 this returns SzError::Configuration.
     /// let registration = logging.register_thread_local(SzLogLevel::Trace, |r| eprintln!("{r}"))?;
     /// # drop(registration);
     /// # Ok::<(), SzError>(())
@@ -2374,27 +2358,23 @@ pub trait SzLoggingExt: SzLogging {
 
     /// Captures the records logged on the calling thread until [`SzLogCapture::finish`].
     ///
-    /// One thread-local registration whose closure owns the buffer. **Requires Senzing >= 4.5.1 /
-    /// 4.6.0** (thread-local delivery, GDEV-4960); returns `SzError::Configuration` on 4.5.0.
+    /// One thread-local registration whose closure owns the buffer. Work the engine does on its own
+    /// threads is not captured.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_capture_thread_logs")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_capture_thread_logs")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
-    /// let engine = env.get_engine()?;
-    /// match logging.capture_thread_logs(SzLogLevel::Debug) {
-    ///     Ok(capture) => {
-    ///         engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
-    ///         for entry in capture.finish() {
-    ///             println!("{} {}: {}", entry.level, entry.module, entry.message);
-    ///         }
-    ///     }
-    ///     // Senzing 4.5.0: thread-local delivery needs the GDEV-4960 fix.
-    ///     Err(e) => eprintln!("thread capture unavailable: {e}"),
+    /// let engine = session.get_engine()?;
+    /// let capture = logging.capture_thread_logs(SzLogLevel::Debug)?;
+    /// engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
+    /// for entry in capture.finish() {
+    ///     println!("{} {}: {}", entry.level, entry.module, entry.message);
     /// }
     /// # Ok::<(), SzError>(())
     /// ```
@@ -2419,14 +2399,15 @@ pub trait SzLoggingExt: SzLogging {
     /// [`set_default_callback`](SzLogging::set_default_callback) with a closure.
     ///
     /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
-    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced; on
-    /// Senzing 4.5.0 a replaced closure is leaked, so set it once.
+    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced, and
+    /// is dropped then.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_set_default_ext")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_set_default_ext")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
@@ -2460,20 +2441,21 @@ pub trait SzLoggingExt: SzLogging {
     /// Records above `log::max_level()` are skipped before any formatting. Keep the returned
     /// registration for as long as records should be forwarded (`let _ = ..` drops it at once), and
     /// set the default output to [`SzLogOutput::Null`] when this callback is your only sink, or
-    /// every message is also written to stderr. Install the logger first; the usage rule applies.
+    /// every message is also written to stderr. Install the `log` logger first.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # use sz_rust_sdk::helpers::ExampleEnvironment;
     /// # let env = ExampleEnvironment::initialize("doctest_forward_to_log")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_forward_to_log")?;
     /// use sz_rust_sdk::prelude::*;
     ///
     /// // install a `log` implementation first (env_logger, tracing-log, ...)
     /// let logging = env.get_logging()?;
     /// logging.set_default_output(SzLogOutput::Null)?; // the `log` backend is the only sink
     /// let forwarding = logging.forward_to_log(SzLogLevel::Info)?;
-    /// let engine = env.get_engine()?; // initialization is logged through `log`
+    /// let engine = session.get_engine()?; // initialization is logged through `log`
     /// // ... use the engine ...
     /// drop(engine);
     /// env.destroy()?;

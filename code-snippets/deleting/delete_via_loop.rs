@@ -40,6 +40,7 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Delete Via Loop Example");
     println!("=======================");
@@ -49,7 +50,7 @@ fn main() -> SzResult<()> {
     );
 
     // Get the engine with automatic setup which ensures proper configuration
-    let engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let engine = session.get_engine()?;
 
     // Phase 1: Create test records to delete
     println!("\n1. Creating test records...");

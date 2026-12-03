@@ -12,12 +12,13 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("manage-configuration")?;
+    let session = ExampleEnvironment::open_session(&env, "manage-configuration")?;
 
     // Ensure engine is initialized first (this sets up configuration if needed)
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let _engine = session.get_engine()?;
 
     // Get the config manager from the environment
-    let config_mgr = env.get_config_manager()?;
+    let config_mgr = session.get_config_manager()?;
 
     println!("Senzing Configuration Management Demo\n");
 
@@ -25,7 +26,7 @@ fn main() -> SzResult<()> {
     display_current_config_status(&*config_mgr)?;
 
     // 2. Create a new configuration from scratch
-    create_new_configuration(&*config_mgr)?;
+    create_new_configuration(&*env, &*config_mgr)?;
 
     // 3. Modify existing configuration
     modify_existing_configuration(&*config_mgr)?;
@@ -34,7 +35,7 @@ fn main() -> SzResult<()> {
     display_configuration_registry(&*config_mgr)?;
 
     // 5. Configuration export/import demo
-    configuration_export_import_demo(&*config_mgr)?;
+    configuration_export_import_demo(&*env, &*config_mgr)?;
 
     println!("Configuration management demo completed successfully!");
 
@@ -78,11 +79,14 @@ fn display_current_config_status(config_mgr: &dyn SzConfigManager) -> SzResult<(
     Ok(())
 }
 
-fn create_new_configuration(config_mgr: &dyn SzConfigManager) -> SzResult<()> {
+fn create_new_configuration(
+    env: &dyn SzEnvironment,
+    config_mgr: &dyn SzConfigManager,
+) -> SzResult<()> {
     println!("=== Creating New Configuration ===");
 
     // Create a new empty configuration
-    let config = config_mgr.create_config()?;
+    let config = env.create_config()?;
     println!("Created new empty configuration");
 
     // Add some data sources
@@ -198,7 +202,10 @@ fn display_configuration_registry(config_mgr: &dyn SzConfigManager) -> SzResult<
     Ok(())
 }
 
-fn configuration_export_import_demo(config_mgr: &dyn SzConfigManager) -> SzResult<()> {
+fn configuration_export_import_demo(
+    env: &dyn SzEnvironment,
+    config_mgr: &dyn SzConfigManager,
+) -> SzResult<()> {
     println!("=== Configuration Export/Import Demo ===");
 
     // Export current default configuration
@@ -210,7 +217,7 @@ fn configuration_export_import_demo(config_mgr: &dyn SzConfigManager) -> SzResul
     println!("Configuration size: {} characters", exported_config.len());
 
     // Create a new configuration from the exported JSON
-    let imported_config = config_mgr.create_config_from_definition(&exported_config)?;
+    let imported_config = env.create_config_from_definition(&exported_config)?;
     println!("Successfully created configuration from exported JSON");
 
     // Modify the imported configuration

@@ -1,122 +1,74 @@
-//! Core implementation of SzConfig trait
+//! Core implementation of SzConfig trait over the v5 process-level config API (`SzConfig_*`).
 
 use crate::{
-    error::SzResult, ffi_call_config, process_config_result, traits::SzConfig, types::JsonString,
+    error::{SzComponent, SzResult},
+    ffi::helpers::{check_rc, str_to_c_string, take_handle, take_string},
+    traits::SzConfig,
+    types::JsonString,
 };
 
-/// Config handle type (matches C uintptr_t)
-type ConfigHandle = usize;
+const CONFIG: SzComponent = SzComponent::Config;
 
-/// Core implementation of the SzConfig trait
+/// An in-memory config document, held by the environment (no session, no datastore).
+///
+/// The handle is an ID {environment epoch, index, generation}, never a pointer: once the
+/// environment is destroyed every call fails cleanly, and dropping the config then is harmless.
 pub struct SzConfigCore {
-    handle: ConfigHandle,
+    handle: u64,
 }
 
-// SAFETY: SzConfigCore is safe to send between threads as the handle is managed by Senzing
-unsafe impl Send for SzConfigCore {}
-unsafe impl Sync for SzConfigCore {}
-
 impl SzConfigCore {
-    pub fn new_with_params(
-        module_name: &str,
-        ini_params: &str,
-        verbose_logging: bool,
-    ) -> SzResult<Self> {
-        let module_name_c = crate::ffi::helpers::str_to_c_string(module_name)?;
-        let ini_params_c = crate::ffi::helpers::str_to_c_string(ini_params)?;
-        let verbose = if verbose_logging { 1 } else { 0 };
-
-        ffi_call_config!(crate::ffi::SzConfig_init(
-            module_name_c.as_ptr(),
-            ini_params_c.as_ptr(),
-            verbose
-        ));
-
-        let result = unsafe { crate::ffi::SzConfig_create_helper() };
-        if result.returnCode != 0 {
-            crate::ffi::helpers::check_config_return_code(result.returnCode)?;
-        }
-        let handle = result.response;
-
+    /// A new config from the template (`PIPELINE.RESOURCEPATH`): `SzConfig_create`.
+    pub(crate) fn create() -> SzResult<Self> {
+        // SAFETY: plain value call.
+        let handle = take_handle(unsafe { crate::ffi::SzConfig_create() }, CONFIG)?;
         Ok(Self { handle })
     }
 
-    pub fn new_with_definition(config_definition: &str) -> SzResult<Self> {
-        match super::environment::SzEnvironmentCore::get_existing_instance() {
-            Ok(existing_env) => {
-                let module_name_c = crate::ffi::helpers::str_to_c_string("SzRustSDK-Config")?;
-                let ini_params_c =
-                    crate::ffi::helpers::str_to_c_string(existing_env.get_ini_params())?;
-                let verbose = if existing_env.get_verbose_logging() {
-                    1
-                } else {
-                    0
-                };
-
-                ffi_call_config!(crate::ffi::SzConfig_init(
-                    module_name_c.as_ptr(),
-                    ini_params_c.as_ptr(),
-                    verbose
-                ));
-
-                let config_def_c = crate::ffi::helpers::str_to_c_string(config_definition)?;
-                let result = unsafe { crate::ffi::SzConfig_load_helper(config_def_c.as_ptr()) };
-                if result.returnCode != 0 {
-                    crate::ffi::helpers::check_config_return_code(result.returnCode)?;
-                }
-                // SzConfig_load_helper returns *mut c_void, cast to usize for our handle
-                let handle = result.response as usize;
-
-                Ok(Self { handle })
-            }
-            Err(e) => Err(crate::error::SzError::configuration(format!(
-                "Cannot create config with definition without initialized environment: {e}"
-            ))),
-        }
+    /// A config loaded from its JSON definition: `SzConfig_load`.
+    pub(crate) fn load(config_definition: &str) -> SzResult<Self> {
+        let definition = str_to_c_string(config_definition)?;
+        // SAFETY: NUL-terminated string alive for the call.
+        let result = unsafe { crate::ffi::SzConfig_load(definition.as_ptr()) };
+        Ok(Self {
+            handle: take_handle(result, CONFIG)?,
+        })
     }
 }
 
 impl SzConfig for SzConfigCore {
     fn export(&self) -> SzResult<JsonString> {
-        let result = unsafe { crate::ffi::SzConfig_export_helper(self.handle) };
-        process_config_result!(result)
+        // SAFETY: plain value call; a stale handle fails cleanly (SENZ9830).
+        take_string(unsafe { crate::ffi::SzConfig_export(self.handle) }, CONFIG)
     }
 
     fn get_data_source_registry(&self) -> SzResult<JsonString> {
-        let result = unsafe { crate::ffi::SzConfig_getDataSourceRegistry_helper(self.handle) };
-        process_config_result!(result)
+        // SAFETY: plain value call.
+        let result = unsafe { crate::ffi::SzConfig_getDataSourceRegistry(self.handle) };
+        take_string(result, CONFIG)
     }
 
     fn register_data_source(&self, data_source_code: &str) -> SzResult<JsonString> {
-        let json_input = format!(r#"{{"DSRC_CODE": "{data_source_code}"}}"#);
-        let data_source_c = crate::ffi::helpers::str_to_c_string(&json_input)?;
-
-        let result = unsafe {
-            crate::ffi::SzConfig_registerDataSource_helper(self.handle, data_source_c.as_ptr())
-        };
-
-        process_config_result!(result)
+        let code = str_to_c_string(data_source_code)?;
+        // SAFETY: NUL-terminated string alive for the call.
+        let result = unsafe { crate::ffi::SzConfig_registerDataSource(self.handle, code.as_ptr()) };
+        take_string(result, CONFIG)
     }
 
     fn unregister_data_source(&self, data_source_code: &str) -> SzResult<()> {
-        let json_input = format!(r#"{{"DSRC_CODE": "{data_source_code}"}}"#);
-        let data_source_c = crate::ffi::helpers::str_to_c_string(&json_input)?;
-
-        ffi_call_config!(crate::ffi::SzConfig_unregisterDataSource_helper(
-            self.handle,
-            data_source_c.as_ptr()
-        ));
-
-        Ok(())
+        let code = str_to_c_string(data_source_code)?;
+        // SAFETY: NUL-terminated string alive for the call.
+        let return_code =
+            unsafe { crate::ffi::SzConfig_unregisterDataSource(self.handle, code.as_ptr()) };
+        check_rc(return_code, CONFIG)
     }
 }
 
 impl Drop for SzConfigCore {
     fn drop(&mut self) {
-        if self.handle != 0 {
-            unsafe {
-                let _ = crate::ffi::SzConfig_close_helper(self.handle);
-            }
-        }
+        // A config closed by the environment's destroy is already gone: closing it again is a
+        // harmless no-op natively, so the result carries nothing to act on.
+        // SAFETY: plain value call.
+        let _ = unsafe { crate::ffi::SzConfig_close(self.handle) };
     }
 }

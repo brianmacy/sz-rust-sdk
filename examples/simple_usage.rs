@@ -1,28 +1,35 @@
-//! Simple example demonstrating the SDK usage pattern:
-//! 1. Create SzEnvironmentCore (the only concrete type you use)
-//! 2. Access components through traits
-//! 3. Set up configuration and add a record
+//! Simple example demonstrating the v5 SDK usage pattern:
+//! 1. Create SzEnvironmentCore: one per process, with the RUNTIME settings
+//! 2. Open an SzSessionCore: one per repository, with that repository's SESSION settings
+//! 3. Access components through traits, set up configuration and add a record
 
 use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
-    // Build settings JSON - adjust paths for your platform
-    let settings = r#"{
+    // Runtime settings JSON - adjust paths for your platform
+    let runtime_settings = r#"{
         "PIPELINE": {
             "CONFIGPATH": "/opt/homebrew/opt/senzing/er/resources/templates",
             "RESOURCEPATH": "/opt/homebrew/opt/senzing/er/resources",
             "SUPPORTPATH": "/opt/homebrew/opt/senzing/data"
-        },
-        "SQL": {"CONNECTION": "internal://"}
+        }
     }"#;
+    // Session settings: the repository (here an in-memory one named "customers")
+    let session_settings = r#"{"SQL": {"CONNECTION": "internal://na:na@/customers"}}"#;
 
-    // Step 1: Create environment - this is the ONLY concrete type you use directly
-    let env = SzEnvironmentCore::get_instance("simple-example", settings, false)?;
+    // Step 1: Create the environment (one per process)
+    let env = SzEnvironmentCore::get_instance("simple-example", runtime_settings, false)?;
 
-    // Step 2: Set up configuration through traits (Box<dyn SzConfigManager>, Box<dyn SzConfig>)
-    // With internal://, register config BEFORE getting the engine
-    let config_mgr = env.get_config_manager()?;
-    let config = config_mgr.create_config()?;
+    // Step 2: Open a session on the repository; an empty repository opens too
+    let session = env
+        .session_builder()
+        .name("customers")
+        .settings(session_settings)
+        .open()?;
+
+    // Step 3: Set up configuration through traits (Box<dyn SzConfigManager>, Box<dyn SzConfig>)
+    let config_mgr = session.get_config_manager()?;
+    let config = env.create_config()?;
 
     // Register a data source
     config.register_data_source("CUSTOMERS")?;
@@ -31,9 +38,11 @@ fn main() -> SzResult<()> {
     let config_json = config.export()?;
     let config_id = config_mgr.set_default_config(&config_json, Some("Added CUSTOMERS"))?;
     println!("Configuration registered with ID: {config_id}");
+    // The session opened before the repository had a config: activate the new default
+    session.reinitialize(config_id)?;
 
-    // Step 3: Get engine through traits (Box<dyn SzEngine>)
-    let engine = env.get_engine()?;
+    // Get engine through traits (Box<dyn SzEngine>)
+    let engine = session.get_engine()?;
 
     // Step 4: Add a record
     let record = r#"{"NAME_FULL": "John Smith", "EMAIL_ADDRESS": "john@example.com"}"#;

@@ -13,7 +13,8 @@ use sz_rust_sdk::prelude::*;
 #[serial]
 fn test_how_entity_not_found() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-not-found")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-not-found")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity not found testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -26,7 +27,8 @@ fn test_how_entity_not_found() -> SzResult<()> {
 #[serial]
 fn test_how_entity_flag_combinations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-flag-combinations")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-flag-combinations")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity flag combinations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -39,7 +41,8 @@ fn test_how_entity_flag_combinations() -> SzResult<()> {
 #[serial]
 fn test_how_entity_zero_id() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-zero-id")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-zero-id")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity zero ID testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -52,7 +55,8 @@ fn test_how_entity_zero_id() -> SzResult<()> {
 #[serial]
 fn test_how_entity_negative_id() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-negative-id")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-negative-id")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity negative ID testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -65,7 +69,8 @@ fn test_how_entity_negative_id() -> SzResult<()> {
 #[serial]
 fn test_how_entity_no_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-no-flags")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-no-flags")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity no flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -78,7 +83,8 @@ fn test_how_entity_no_flags() -> SzResult<()> {
 #[serial]
 fn test_how_entity_empty_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-empty-flags")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-empty-flags")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity empty flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -91,7 +97,8 @@ fn test_how_entity_empty_flags() -> SzResult<()> {
 #[serial]
 fn test_how_entity_large_id() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-large-id")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-large-id")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity large ID testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -104,7 +111,8 @@ fn test_how_entity_large_id() -> SzResult<()> {
 #[serial]
 fn test_sequential_how_operations() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-sequential-how-operations")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-sequential-how-operations")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for sequential how operations testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -117,7 +125,8 @@ fn test_sequential_how_operations() -> SzResult<()> {
 #[serial]
 fn test_how_entity_comprehensive_flags() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-comprehensive-flags")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-comprehensive-flags")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity comprehensive flags testing");
 
     ExampleEnvironment::cleanup(env)?;
@@ -130,7 +139,8 @@ fn test_how_entity_comprehensive_flags() -> SzResult<()> {
 #[serial]
 fn test_how_entity_error_recovery() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("test-how-entity-error-recovery")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let session = ExampleEnvironment::open_session(&env, "test-how-entity-error-recovery")?;
+    let _engine = session.get_engine()?;
     eprintln!("Engine available for how entity error recovery testing");
 
     ExampleEnvironment::cleanup(env)?;

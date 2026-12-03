@@ -7,8 +7,11 @@ Senzing v4.3 introduced `internal://` as a database connection type. It creates 
 ### Connection string
 
 ```json
-{"SQL": {"CONNECTION": "internal://"}}
+{"SQL": {"CONNECTION": "internal://na:na@/<name>"}}
 ```
+
+In v5 this is a session setting, and each name is its own in-memory repository: sessions on
+different names are isolated (`tests/sz_session_test.rs`).
 
 ### Key behaviors
 
@@ -21,10 +24,11 @@ Senzing v4.3 introduced `internal://` as a database connection type. It creates 
 ### Initialization order (critical)
 
 ```
-1. SzEnvironmentCore::get_instance(...)   // creates struct, no native init yet
-2. env.get_config_manager()               // triggers SzConfigMgr_init
-3. Register default config if needed      // config_id == 0 means none
-4. env.get_engine()                       // triggers Sz_init, finds config
+1. SzEnvironmentCore::get_instance(...)   // SzEnvironment_init (runtime only)
+2. env.session_builder()...open()         // SzSession_open; an empty repository opens
+3. session.get_config_manager()           // register the default config if id == 0
+4. session.reinitialize(id)               // until then the engine reports SENZ9836
+5. session.get_engine()
 ```
 
 Do not rely on a temp environment to carry config into the next one either way: on 4.5.0 the config survives `destroy()`, but the SDK's own docs and tests assumed it did not. Register what an environment needs in that environment (re-registering identical config JSON returns the same config ID).
@@ -33,7 +37,7 @@ Do not rely on a temp environment to carry config into the next one either way: 
 
 Within one process, `internal://` data loaded before `destroy()` is still present after it. Consequences for tests in one binary:
 
-- Once a data source has been loaded, every later init whose configuration lacks it fails with `SENZ0060|The engine configuration does not match the records loaded into the repository: errors[MISSING DATA_SOURCE X;]`. Deleting the records is not enough; `SzDiagnostic::purge_repository()` clears it (`tests/sz_config_id_init_test.rs` purges after loading its alternate data source).
+- Once a data source has been loaded, every later init whose configuration lacks it fails with `SENZ0060|The engine configuration does not match the records loaded into the repository: errors[MISSING DATA_SOURCE X;]`. Deleting the records is not enough; `SzDiagnostic::purge_repository(repository_id)` clears it (`tests/sz_config_id_init_test.rs` purges after loading its alternate data source).
 - Records from earlier tests can still be there; use unique record IDs (already the convention).
 
 ### When to use sqlite3:// instead

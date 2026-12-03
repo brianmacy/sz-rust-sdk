@@ -54,17 +54,18 @@ fn run_performance_check() -> SzResult<()> {
     // ExampleEnvironment handles complex initialization including automatic
     // configuration setup if no configuration exists in the database
     let env = ExampleEnvironment::initialize("sz-rust-sdk-performance-check")?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-performance-check")?;
 
     println!("=== Senzing Datastore Performance Check ===\n");
 
     // Step 2: Initialize the Senzing engine
     // This ensures configuration is properly set up before running diagnostics
     println!("Ensuring engine is ready...");
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let _engine = session.get_engine()?;
     println!("✅ Engine initialized successfully");
 
     // Step 3: Get the diagnostic interface for performance testing
-    let diagnostic = env.get_diagnostic()?;
+    let diagnostic = session.get_diagnostic()?;
 
     // Step 4: Run Senzing performance tests
     run_quick_performance_test(&*diagnostic)?;

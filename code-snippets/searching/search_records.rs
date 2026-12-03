@@ -15,9 +15,11 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     // Step 1: Get a configured Senzing environment
     let env = get_environment()?;
+    let session =
+        sz_rust_sdk::helpers::ExampleEnvironment::open_session(&env, "search_records_example")?;
 
     // Step 2: Get the engine for data operations
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
 
     println!("Demonstrating entity search...");
 

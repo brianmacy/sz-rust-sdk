@@ -46,11 +46,12 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Loading records and processing redo operations...");
 
     // Get the engine with automatic setup which ensures proper configuration
-    let engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let engine = session.get_engine()?;
 
     // Phase 1: Load all input files
     for input_file in INPUT_FILES {

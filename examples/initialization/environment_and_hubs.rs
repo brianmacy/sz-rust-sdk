@@ -13,6 +13,7 @@ fn main() -> SzResult<()> {
 
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("environment-and-hubs")?;
+    let session = ExampleEnvironment::open_session(&env, "environment-and-hubs")?;
     println!("✅ Environment initialized successfully!");
 
     // Try to get handles to SDK components
@@ -28,17 +29,17 @@ fn main() -> SzResult<()> {
         Err(e) => println!("⚠️  Product component: {e}"),
     }
 
-    match env.get_config_manager() {
+    match session.get_config_manager() {
         Ok(_) => println!("✅ Config Manager component available"),
         Err(e) => println!("⚠️  Config Manager component: {e}"),
     }
 
-    match env.get_diagnostic() {
+    match session.get_diagnostic() {
         Ok(_) => println!("✅ Diagnostic component available"),
         Err(e) => println!("⚠️  Diagnostic component: {e}"),
     }
 
-    match ExampleEnvironment::get_engine_with_setup(&env) {
+    match session.get_engine() {
         Ok(_) => println!("✅ Engine component available"),
         Err(e) => println!("⚠️  Engine component: {e}"),
     }

@@ -9,30 +9,18 @@ commit SHA), also depended on by Senzing's in-tree Rust binding layer (`senzing-
 repo). To pick up a Senzing SDK version's C-ABI changes, regenerate bindings in that upstream repo,
 then bump this repo's `rev` pin.
 
-### The Error Category Taxonomy Is Checked In
+### Error Categories Come From libSz at Runtime (v5 T16d, 2026-12-02)
 
-The generated `SzErrorCategory`/`classify()` (`src/error_category_generated.rs`) is **checked into
-source control**, NOT auto-generated at build time. This avoids build-time dependencies on external
-tools and makes the build reproducible.
-
-### Generator Is a Standalone Cargo Project, Not an Example
-
-`tools/generate-error-mappings/` is its own Cargo project (own `Cargo.toml`), NOT an `[[example]]`
-of the main `sz-rust-sdk` package anymore. Cargo unifies a dependency's features across a package's
-normal + dev dependency edges (dev-deps aren't isolated the way build-deps are under resolver v2),
-so an in-package `codegen`-only example silently re-enabled `sz-rust-sdk-ffi`'s `ffi` feature via
-the main lib's own dependency on it -- fine on macOS/Linux (dead-stripped), but MSVC doesn't
-dead-strip the resulting unreferenced `SzHelper_free` extern, causing a Windows-only link failure.
-Being a fully separate Cargo project (no shared dependency edge with the main lib) avoids this
-category of bug entirely. Run with:
-
-```bash
-cd tools/generate-error-mappings && cargo run
-```
-
-Source: `szerrors.json` (repo root, `SENZING_DIR`, or an installed Senzing SDK)
-Output: `src/error_category_generated.rs` (13 categories; `map_error_code`/`get_error_hierarchy`
-are hand-written in `src/error_category_bridge.rs`, not generated)
+No error table is generated or checked in any more: `src/error_category_generated.rs`, the repo's
+`szerrors.json` copy and `tools/generate-error-mappings/` are deleted. libSz names each code's
+category (`SzError_getCategory`) and each category's parent (`SzError_getCategories`,
+`libSzError.h`); `src/error_category_bridge.rs` maps a name to its `SzError` variant, else to its
+nearest ancestor's (`SzCloseTimedOutError` has no variant: it is `Retryable`). The test
+`every_libsz_category_has_its_own_variant_or_a_listed_parent_mapping` fails unless every listed
+category has a variant of its own name, or an entry in
+`tests/data/error_categories_mapped_by_parent.yaml` naming the ancestor it maps to (today
+`SzDestroyIncompleteError` and `SzCloseTimedOutError`). A new libSz category therefore fails the
+test until it gets a variant or an entry: a runtime fallback, a CI decision.
 
 ### build.rs
 

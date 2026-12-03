@@ -25,12 +25,13 @@ fn main() -> SzResult<()> {
             return Err(e);
         }
     };
+    let session = ExampleEnvironment::open_session(&environment, instance_name)?;
 
     println!("Force Unresolve Example");
     println!("=======================");
 
     // Get the engine with automatic setup which ensures proper configuration
-    let engine = ExampleEnvironment::get_engine_with_setup(&environment)?;
+    let engine = session.get_engine()?;
 
     // Load records that are likely to automatically resolve together
     println!("\n1. Loading records that will likely resolve together...");
@@ -64,7 +65,7 @@ fn main() -> SzResult<()> {
     }"#;
 
     // Load the records with info to track resolution
-    let load_flags = SzFlags::ADD_RECORD_DEFAULT_FLAGS;
+    let load_flags = SzFlags::ADD_RECORD_ALL_FLAGS;
     let info1 = engine.add_record("TEST", "FORCE_UNRESOLVE_1", record1, Some(load_flags))?;
     let info2 = engine.add_record("TEST", "FORCE_UNRESOLVE_2", record2, Some(load_flags))?;
     let info3 = engine.add_record("TEST", "FORCE_UNRESOLVE_3", record3, Some(load_flags))?;
@@ -125,7 +126,7 @@ fn main() -> SzResult<()> {
 
     // Method 1: Delete a record and reload with modified data to discourage resolution
     println!("Deleting record 2 to separate it from the entity...");
-    let delete_flags = SzFlags::DELETE_RECORD_DEFAULT_FLAGS;
+    let delete_flags = SzFlags::DELETE_RECORD_ALL_FLAGS;
     let delete_info = engine.delete_record("TEST", "FORCE_UNRESOLVE_2", Some(delete_flags))?;
     println!("Delete info: {}", delete_info);
 
@@ -183,7 +184,7 @@ fn main() -> SzResult<()> {
 
     // Alternative method: Use reevaluate to force reconsideration
     println!("\n7. Alternative: Using reevaluate to force reconsideration...");
-    let reevaluate_flags = SzFlags::REEVALUATE_ENTITY_DEFAULT_FLAGS;
+    let reevaluate_flags = SzFlags::REEVALUATE_ENTITY_ALL_FLAGS;
     let reevaluate_info = engine.reevaluate_entity(primary_entity_id, Some(reevaluate_flags))?;
     println!("Reevaluate info: {}", reevaluate_info);
 

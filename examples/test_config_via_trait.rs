@@ -16,10 +16,11 @@ fn main() -> SzResult<()> {
 
     // This should trigger the configuration setup process
     let env = SenzingGuard::from_env(ExampleEnvironment::initialize("config-trait-test")?);
+    let session = ExampleEnvironment::open_session(&env, "config-trait-test")?;
     println!("✅ Environment initialized successfully using trait pattern");
 
     // Verify we can get the config manager through the trait
-    let config_mgr = env.get_config_manager()?;
+    let config_mgr = session.get_config_manager()?;
     println!("✅ Config manager obtained via SzEnvironment trait");
 
     // Test that we can get the default config ID
@@ -27,7 +28,7 @@ fn main() -> SzResult<()> {
     println!("✅ Default config ID: {config_id}");
 
     // Test that we can use the engine
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     println!("✅ Engine obtained successfully");
 
     // Test a simple search

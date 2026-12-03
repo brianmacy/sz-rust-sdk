@@ -7,7 +7,8 @@
 //! ## Architecture
 //!
 //! The SDK is organized around the following core traits:
-//! - [`SzEnvironment`] - Main entry point and factory for other components
+//! - [`SzEnvironment`] - The process tier: one per process; opens sessions
+//! - [`SzSession`] - The repository tier: one per repository (engine, config manager, diagnostic)
 //! - [`SzEngine`] - Core entity resolution operations
 //! - [`SzConfig`] - Configuration management
 //! - [`SzConfigManager`] - Configuration lifecycle management
@@ -20,21 +21,25 @@
 //! ```rust,no_run
 //! use sz_rust_sdk::prelude::*;
 //!
-//! // Initialize the Senzing environment with proper settings
-//! let settings = r#"{
+//! // The environment: one per process, initialized once with the RUNTIME settings
+//! let runtime_settings = r#"{
 //!     "PIPELINE": {
 //!         "CONFIGPATH": "/etc/opt/senzing",
 //!         "RESOURCEPATH": "/opt/senzing/er/resources",
 //!         "SUPPORTPATH": "/opt/senzing/data"
-//!     },
-//!     "SQL": {
-//!         "CONNECTION": "internal://"
 //!     }
 //! }"#;
-//! let env = SzEnvironmentCore::new("my-app", settings, false)?;
+//! let env = SzEnvironmentCore::get_instance("my-app", runtime_settings, false)?;
 //!
-//! // Get the engine instance
-//! let engine = env.get_engine()?;
+//! // A session: one per repository, opened with that repository's SESSION settings
+//! let session = env
+//!     .session_builder()
+//!     .name("customers")
+//!     .settings(r#"{"SQL": {"CONNECTION": "internal://na:na@/customers"}}"#)
+//!     .open()?;
+//!
+//! // Get the engine of that repository
+//! let engine = session.get_engine()?;
 //!
 //! // Add a record for entity resolution
 //! let result = engine.add_record(
@@ -52,12 +57,7 @@
 
 pub mod core;
 pub mod error;
-mod error_category_bridge; // Internal - hand-written category->SzError adapter (NOT generated)
-// Internal - generated SzErrorCategory taxonomy, from sz-rust-sdk-ffi. `as_class_str`/`ALL` are
-// unused here (this crate maps categories straight to SzError variants, not class-name strings) --
-// they exist for symmetry with senzing-sys's own consumption of the same generator.
-#[allow(dead_code)]
-mod error_category_generated;
+mod error_category_bridge; // Internal - libSz category name -> SzError adapter (NOT generated)
 mod ffi; // Internal FFI module - not part of public API
 pub mod flags;
 pub mod logging;
@@ -71,7 +71,10 @@ pub mod helpers;
 
 // Public API from core module
 pub use core::SenzingGuard;
+pub use core::SzSessionCache;
 pub use core::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
+pub use core::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
+pub use core::{export_datastore_snapshot, import_datastore_snapshot};
 pub use error::*;
 pub use flags::*;
 pub use logging::*;
@@ -88,7 +91,10 @@ pub use types::*;
 /// - Flag types for controlling operations
 pub mod prelude {
     pub use crate::core::SenzingGuard;
+    pub use crate::core::SzSessionCache;
     pub use crate::core::{SzEnvironmentCore, SzEnvironmentCoreBuilder};
+    pub use crate::core::{SzSessionBuilder, SzSessionCloseError, SzSessionCore};
+    pub use crate::core::{export_datastore_snapshot, import_datastore_snapshot};
     pub use crate::error::*;
     pub use crate::flags::*;
     pub use crate::logging::*;

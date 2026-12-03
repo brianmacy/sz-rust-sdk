@@ -9,8 +9,10 @@ pub type ConfigId = i64;
 /// Feature ID type
 pub type FeatureId = i64;
 
-/// Export handle type
-pub type ExportHandle = i64;
+/// Export handle type: a session-minted export ID {session generation, index, export
+/// generation} (v5 `SzExportHandle`), never a pointer. It is valid only on the session that
+/// created it, from any thread, until it is closed or its session closes.
+pub type ExportHandle = u64;
 
 /// Data source code type
 pub type DataSourceCode = String;

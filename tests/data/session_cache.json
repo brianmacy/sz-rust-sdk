@@ -1,0 +1,20 @@
+{
+  "comment": "Test data for tests/sz_session_cache_test.rs (v5 F3, SzSessionCache). runtime_settings are added to the detected runtime settings for the whole test binary: a session cap of 2 and a short close timeout. sqlite_schema is relative to PIPELINE.RESOURCEPATH; the faulted-session test builds two SQLite repositories with it (sqlite3 CLI) and swaps one file for the other, which faults the session (SENZ9825, then SENZ9824).",
+  "runtime_settings": {
+    "PIPELINE": {
+      "MAX_CONCURRENT_SESSIONS": "2",
+      "SESSION_CLOSE_TIMEOUT_MS": "1000"
+    }
+  },
+  "repositories": ["a", "b", "c"],
+  "concurrent_getters": 8,
+  "trim_idle_ms": 500,
+  "hold_limit_secs": 60,
+  "probe_data_source": "TEST",
+  "probe_record_id": "1",
+  "probe_record": {
+    "NAME_FULL": "Cache Probe"
+  },
+  "failing_repository": "no-settings",
+  "sqlite_schema": "schema/szcore-schema-sqlite-create.sql"
+}

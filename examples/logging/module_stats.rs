@@ -11,9 +11,9 @@ type Stats = BTreeMap<(String, SzLogLevel), usize>;
 
 fn main() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("logging-module-stats")?;
+    let session = ExampleEnvironment::open_session(&env, "logging-module-stats")?;
     let logging = env.get_logging()?;
 
-    // Senzing 4.5.0: register before the engine is initialized.
     let stats: Arc<Mutex<Stats>> = Arc::default();
     let sink = Arc::clone(&stats);
     let options = SzLogCallbackOptions::new(SzLogLevel::Trace).format(SzLogFormat::Bare);
@@ -27,7 +27,7 @@ fn main() -> SzResult<()> {
         }
     })?;
 
-    let engine = env.get_engine()?;
+    let engine = session.get_engine()?;
     for i in 0..10 {
         let record = format!(r#"{{"NAME_FULL": "Person {i}", "PHONE_NUMBER": "555-01{i:02}"}}"#);
         engine.add_record("TEST", &format!("STATS_{i}"), &record, None)?;

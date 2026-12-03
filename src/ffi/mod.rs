@@ -17,9 +17,10 @@ pub(crate) mod helpers;
 // throughout src/core/*.rs are unchanged).
 pub(crate) use sz_rust_sdk_ffi::bindings::*;
 
-/// libSzLogging.h declarations (Senzing 4.5.0 API). Kept in their own namespace because bindgen's
+/// libSzLogging.h declarations (the v5 header: Ex callbacks and `SzLogRecord.session`). Kept in their own namespace because bindgen's
 /// `SzLogLevel` / `SzLogFormat` / `SzLogCallback` names clash with the public SDK
 /// types of the same names.
 pub(crate) mod logging {
+    pub(crate) use sz_rust_sdk_ffi::helpers::log_record_session;
     pub(crate) use sz_rust_sdk_ffi::logging::*;
 }

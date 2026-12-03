@@ -1,19 +1,13 @@
 //! SzLogging integration tests against the real native libSzLogging (no mocks).
 //!
-//! Written for the Senzing 4.5.0 API and its usage rule: registrations and default-output changes
-//! happen only while nothing else logs (no engine is initialized, or before init / after destroy).
-//! Logging is process-global native state, so every test is `#[serial]` and resets the default
-//! output, format and level on exit ([`Reset`]).
+//! Written for the v5 libSzLogging API: every logging call may be made at any time from any
+//! thread, including from inside a callback. Logging is process-global native state, so every test
+//! is `#[serial]` and resets the default output, format and level on exit ([`Reset`]).
 //!
 //! Deterministic native message without an engine: native `SzLogging_setDefaultOutput` with a file
 //! path that cannot be opened logs `Failed to create file log sink for '<path>': ...` at ERROR, on
-//! the calling thread, and keeps the previous output. The SDK's `set_default_output` now rejects
-//! such a path before the native call, so [`emit_error`] calls the native function directly. The
-//! path embeds a marker so each test can tell its messages apart.
-//!
-//! Tests marked `#[ignore = "... GDEV-4960 ..."]` need Senzing >= 4.5.1 / 4.6.0; run them with
-//! `cargo test --test sz_logging_test -- --ignored` once that native ships (and the SZ-FUTURE stubs
-//! are wired up).
+//! the calling thread, returns -2 and keeps the previous output. [`emit_error`] calls the native
+//! function directly. The path embeds a marker so each test can tell its messages apart.
 
 use serial_test::serial;
 use std::ffi::CString;
@@ -27,7 +21,6 @@ use sz_rust_sdk::helpers::ExampleEnvironment;
 use sz_rust_sdk::prelude::*;
 
 const WAIT: Duration = Duration::from_secs(5);
-const NEWER: &str = "requires Senzing >= 4.5.1/4.6.0";
 
 fn logging() -> Box<dyn SzLogging> {
     // get_logging performs no native init, so a plain (non-singleton) environment is enough.
@@ -57,15 +50,6 @@ impl Drop for Reset {
     }
 }
 
-/// Asserts the "requires a newer Senzing" stub error, naming `function`.
-fn assert_requires_newer<T: std::fmt::Debug>(result: SzResult<T>, function: &str) {
-    let err = result.expect_err("stubbed until Senzing >= 4.5.1/4.6.0");
-    assert!(matches!(err, SzError::Configuration(_)), "{err:?}");
-    let text = err.to_string();
-    assert!(text.contains(NEWER), "{text}");
-    assert!(text.contains(function), "{text}");
-}
-
 fn scratch_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sz-logging-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
@@ -81,12 +65,12 @@ fn unopenable_path(marker: &str) -> PathBuf {
 }
 
 /// Makes native log one ERROR containing `marker`, on the calling thread; the previous default
-/// output is kept. Calls native directly: the SDK rejects an unopenable path before native sees it.
+/// output is kept. Calls native directly, so no SDK error handling is involved.
 fn emit_error(marker: &str) {
     let path = unopenable_path(marker);
     let path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
     let file = i32::try_from(sz_rust_sdk_ffi::logging::SzLogOutputType_SZ_LOG_OUTPUT_FILE).unwrap();
-    // SAFETY: a NUL-terminated path that outlives the call; 4.5.0 returns void.
+    // SAFETY: a NUL-terminated path that outlives the call.
     unsafe { sz_rust_sdk_ffi::logging::SzLogging_setDefaultOutput(file, path.as_ptr()) };
 }
 
@@ -243,35 +227,70 @@ fn test_level_filtering_and_effective_level() {
 
 #[test]
 #[serial]
-fn test_set_level_and_level_are_stubbed() {
+fn test_set_level_and_level() {
     let _reset = Reset::quiet();
     let logging = logging();
-    let registration = logging.register(SzLogLevel::Error, |_r| {}).unwrap();
-    assert_requires_newer(
-        registration.set_level(SzLogLevel::Trace),
-        "SzLogging_setCallbackLevel",
+    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let registration = logging
+        .register(SzLogLevel::Critical, move |r| {
+            let _ = tx.send(r.level());
+        })
+        .unwrap();
+    assert_eq!(registration.level().unwrap(), SzLogLevel::Critical);
+    emit_error("set-level-critical");
+    assert!(collect_levels(&rx).is_empty(), "ERROR is below CRITICAL");
+
+    registration.set_level(SzLogLevel::Trace).unwrap();
+    assert_eq!(registration.level().unwrap(), SzLogLevel::Trace);
+    assert_eq!(
+        logging.get_effective_log_level().unwrap(),
+        SzLogLevel::Trace,
+        "the effective level follows the callback"
     );
-    assert_requires_newer(registration.level(), "SzLogging_getCallbackLevel");
+    emit_error("set-level-trace");
+    assert_eq!(collect_levels(&rx), vec![SzLogLevel::Error]);
+    drop(registration);
+    assert_eq!(
+        logging.get_effective_log_level().unwrap(),
+        SzLogLevel::Error
+    );
+}
+
+fn collect_levels(rx: &mpsc::Receiver<SzLogLevel>) -> Vec<SzLogLevel> {
+    rx.try_iter().collect()
 }
 
 #[test]
 #[serial]
-fn test_default_getters_are_stubbed() {
+fn test_default_getters_read_back_the_setters() {
+    let _reset = Reset::quiet();
     let logging = logging();
-    assert_requires_newer(logging.get_default_output(), "SzLogging_getDefaultOutput");
-    assert_requires_newer(
-        logging.get_default_format(),
-        "SzLogging_getDefaultFormatter",
-    );
-    assert_requires_newer(
-        logging.get_default_log_level(),
-        "SzLogging_getDefaultLogLevel",
-    );
+    assert_eq!(logging.get_default_output().unwrap(), SzLogOutput::Null);
+
+    logging.set_default_log_level(SzLogLevel::Warn).unwrap();
+    assert_eq!(logging.get_default_log_level().unwrap(), SzLogLevel::Warn);
+    logging.set_default_format(SzLogFormat::Jsonl).unwrap();
+    assert_eq!(logging.get_default_format().unwrap(), SzLogFormat::Jsonl);
+
+    for output in [
+        SzLogOutput::file(scratch_dir().join("getter.log")),
+        SzLogOutput::append_file(scratch_dir().join("getter-append.log")),
+        SzLogOutput::Stdout,
+        SzLogOutput::Null,
+    ] {
+        logging.set_default_output(output.clone()).unwrap();
+        assert_eq!(logging.get_default_output().unwrap(), output);
+    }
+    logging
+        .set_default_callback(SzLogLevel::Error.into(), Box::new(|_r| {}))
+        .unwrap();
+    assert_eq!(logging.get_default_output().unwrap(), SzLogOutput::Callback);
 }
 
 #[test]
 #[serial]
-fn test_record_timestamp_and_thread_id_are_none() {
+fn test_record_timestamp_and_thread_id_are_set() {
     let _reset = Reset::quiet();
     let logging = logging();
     let (tx, rx) = mpsc::channel();
@@ -280,9 +299,24 @@ fn test_record_timestamp_and_thread_id_are_none() {
             let _ = tx.send((r.timestamp(), r.timestamp_ns(), r.thread_id()));
         })
         .unwrap();
+    let before = SystemTime::now();
     emit_error("record-fields");
+    let after = SystemTime::now();
     drop(registration);
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (None, None, None));
+    // v5 stamps every record with its wall-clock time and the emitting OS thread.
+    let (timestamp, timestamp_ns, thread_id) = rx.recv_timeout(WAIT).unwrap();
+    let timestamp = timestamp.expect("v5 records carry a timestamp");
+    let slack = Duration::from_secs(1);
+    assert!(
+        timestamp + slack >= before && timestamp <= after + slack,
+        "timestamp {timestamp:?} is outside the emit window"
+    );
+    let since_epoch = timestamp.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(timestamp_ns, i64::try_from(since_epoch.as_nanos()).ok());
+    assert!(
+        thread_id.is_some_and(|id| id != 0),
+        "v5 records carry the thread ID"
+    );
 }
 
 #[test]
@@ -298,12 +332,32 @@ fn test_default_output_argument_errors() {
         .set_default_output(SzLogOutput::file(""))
         .unwrap_err();
     assert!(err.is_bad_input(), "empty path: {err}");
+    let err = logging
+        .set_default_output(SzLogOutput::append_file(""))
+        .unwrap_err();
+    assert!(err.is_bad_input(), "empty append path: {err}");
+}
+
+#[test]
+#[serial]
+fn test_default_output_append_file_keeps_content() {
+    let _reset = Reset::quiet();
+    let logging = logging();
+    logging.set_default_log_level(SzLogLevel::Error).unwrap();
     let path = scratch_dir().join("append.log");
-    assert_requires_newer(
-        logging.set_default_output(SzLogOutput::append_file(&path)),
-        "SZ_LOG_OUTPUT_FILE_APPEND",
+    std::fs::write(&path, "PREEXISTING\n").unwrap();
+
+    logging
+        .set_default_output(SzLogOutput::append_file(&path))
+        .unwrap();
+    emit_error("append-run");
+    logging.set_default_output(SzLogOutput::Null).unwrap(); // flush + close
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.starts_with("PREEXISTING\n"),
+        "FILE_APPEND keeps content: {text}"
     );
-    assert!(!path.exists(), "the stub does not touch the file");
+    assert!(text.contains("append-run"), "{text}");
 }
 
 #[test]
@@ -328,8 +382,17 @@ fn test_default_output_unopenable_file_is_bad_input() {
         "names the path: {err}"
     );
     assert!(
-        collect(&rx).is_empty(),
-        "rejected before native: no ERROR is logged"
+        err.to_string().contains("could not be opened"),
+        "native status -2: {err}"
+    );
+    assert!(
+        collect(&rx).iter().any(|m| m.contains("rejected.log")),
+        "native logs the failed open at ERROR"
+    );
+    assert_eq!(
+        logging.get_default_output().unwrap(),
+        SzLogOutput::Null,
+        "the previous output is kept"
     );
 }
 
@@ -384,11 +447,11 @@ fn test_default_output_jsonl_file() {
     let logging = logging();
     let path = scratch_dir().join("default.jsonl");
     logging.set_default_log_level(SzLogLevel::Error).unwrap();
-    // 4.5.0: setting the output resets the format to LEGACY, so set the format afterwards.
+    // The output keeps the current format, so the order does not matter.
+    logging.set_default_format(SzLogFormat::Jsonl).unwrap();
     logging
         .set_default_output(SzLogOutput::file(&path))
         .unwrap();
-    logging.set_default_format(SzLogFormat::Jsonl).unwrap();
     emit_error("jsonl-file");
     logging.set_default_output(SzLogOutput::Null).unwrap();
 
@@ -398,7 +461,10 @@ fn test_default_output_jsonl_file() {
         .find(|l| l.contains("jsonl-file"))
         .expect("line written");
     let json: serde_json::Value = serde_json::from_str(line).expect("JSONL line");
-    assert!(json["timestamp"].is_string(), "{line}");
+    assert!(
+        json["timestamp"].as_str().is_some_and(|t| t.ends_with('Z')),
+        "UTC ISO-8601: {line}"
+    );
     assert_eq!(
         json["severity"], "error",
         "JSONL spells levels in lower case: {line}"
@@ -435,27 +501,32 @@ fn test_default_callback_with_format() {
         collect(&rx).is_empty(),
         "replaced default callback is not called"
     );
-    // 4.5.0 has no release hook: the replaced closure is leaked, never freed.
-    assert!(!freed.load(Ordering::SeqCst));
+    // The release hook frees the replaced closure before set_default_output returns.
+    assert!(freed.load(Ordering::SeqCst), "replaced closure is freed");
 }
 
 #[test]
 #[serial]
-fn test_drop_inside_own_callback_deactivates_and_leaks() {
+fn test_drop_inside_own_callback_frees_after_the_call() {
     let _reset = Reset::quiet();
     let logging = logging();
     let freed = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
+    let freed_during_call = Arc::new(AtomicBool::new(true));
     let slot: Arc<Mutex<Option<SzLogRegistration>>> = Arc::new(Mutex::new(None));
 
     let flag = DropFlag(Arc::clone(&freed));
     let counter = Arc::clone(&calls);
     let own = Arc::clone(&slot);
+    let observed = Arc::clone(&freed_during_call);
+    let seen = Arc::clone(&freed);
     let registration = logging
         .register(SzLogLevel::Error, move |_r| {
             let _keep = &flag;
             counter.fetch_add(1, Ordering::SeqCst);
             drop(own.lock().unwrap().take());
+            // The closure is still running, so native must not have released it yet.
+            observed.store(seen.load(Ordering::SeqCst), Ordering::SeqCst);
         })
         .unwrap();
     *slot.lock().unwrap() = Some(registration);
@@ -464,8 +535,12 @@ fn test_drop_inside_own_callback_deactivates_and_leaks() {
     emit_error("self-drop-2");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "not called after its drop");
     assert!(
-        !freed.load(Ordering::SeqCst),
-        "leaked: it may still be running on 4.5.0"
+        !freed_during_call.load(Ordering::SeqCst),
+        "not freed while its own invocation runs"
+    );
+    assert!(
+        freed.load(Ordering::SeqCst),
+        "released when the last invocation returned"
     );
 }
 
@@ -505,7 +580,7 @@ fn test_drop_other_registration_inside_callback() {
 
 #[test]
 #[serial]
-fn test_sink_changes_inside_callback_are_refused() {
+fn test_sink_changes_inside_callback_are_allowed() {
     let _reset = Reset::quiet();
     let logging: Arc<dyn SzLogging> = Arc::from(logging());
     let results = Arc::new(Mutex::new(Vec::new()));
@@ -546,20 +621,16 @@ fn test_sink_changes_inside_callback_are_refused() {
     let results = results.lock().unwrap();
     assert_eq!(results.len(), 6, "delivered once");
     for (name, result) in results.iter() {
-        match *name {
-            "set_default_log_level" | "get_effective_log_level" => {
-                assert!(result.is_ok(), "{name}: {result:?}")
-            }
-            _ => {
-                let err = result.as_ref().unwrap_err();
-                assert!(matches!(err, SzError::Configuration(_)), "{name}: {err:?}");
-                assert!(
-                    err.to_string().contains("from inside a log callback"),
-                    "{err}"
-                );
-            }
-        }
+        assert!(
+            result.is_ok(),
+            "v5 allows {name} inside a callback: {result:?}"
+        );
     }
+    assert_eq!(
+        logging.get_default_output().unwrap(),
+        SzLogOutput::Callback,
+        "the default callback set inside the callback took effect"
+    );
 }
 
 #[test]
@@ -599,33 +670,31 @@ fn test_panics_in_callback_and_drop_do_not_cross_ffi() {
 
 #[test]
 #[serial]
-fn test_thread_local_requires_newer_senzing() {
+fn test_thread_local_registration_lowers_level_and_frees_closure() {
     let _reset = Reset::quiet();
     let logging = logging();
     logging.set_default_log_level(SzLogLevel::Error).unwrap();
-    let tl = "SzLogging_registerThreadLocalCallback, GDEV-4960";
     let freed = Arc::new(AtomicBool::new(false));
     let flag = DropFlag(Arc::clone(&freed));
-    assert_requires_newer(
-        logging.register_thread_local_callback(
+    let registration = logging
+        .register_thread_local_callback(
             SzLogLevel::Trace.into(),
             Box::new(move |_r| {
                 let _keep = &flag;
             }),
-        ),
-        tl,
-    );
-    assert!(
-        freed.load(Ordering::SeqCst),
-        "the refused closure is dropped"
-    );
-    let options = SzLogCallbackOptions::new(SzLogLevel::Info).format(SzLogFormat::Legacy);
-    assert_requires_newer(logging.register_thread_local(options, |_r| {}), tl);
-    assert_requires_newer(logging.capture_thread_logs(SzLogLevel::Error), tl);
+        )
+        .unwrap();
+    assert_eq!(registration.level().unwrap(), SzLogLevel::Trace);
     assert_eq!(
         logging.get_effective_log_level().unwrap(),
-        SzLogLevel::Error,
-        "nothing was registered natively (a TRACE registration would lower it)"
+        SzLogLevel::Trace,
+        "a thread-local registration lowers the effective level process-wide"
+    );
+    drop(registration);
+    assert!(freed.load(Ordering::SeqCst), "freed when drop returned");
+    assert_eq!(
+        logging.get_effective_log_level().unwrap(),
+        SzLogLevel::Error
     );
 }
 
@@ -654,7 +723,6 @@ fn test_set_default_closure() {
 
 #[test]
 #[serial]
-#[ignore = "thread-local registration returns an error on 4.5.0 (native never delivered, thread-id mismatch); needs GDEV-4960 (Senzing >= 4.5.1/4.6.0) and the SZ-FUTURE stub removed"]
 fn test_thread_local_scope() {
     let _reset = Reset::quiet();
     let logging: Arc<dyn SzLogging> = Arc::from(logging());
@@ -682,7 +750,6 @@ fn test_thread_local_scope() {
 
 #[test]
 #[serial]
-#[ignore = "thread-local registration returns an error on 4.5.0 (native never delivered, thread-id mismatch); needs GDEV-4960 (Senzing >= 4.5.1/4.6.0) and the SZ-FUTURE stub removed"]
 fn test_capture_thread_logs() {
     let _reset = Reset::quiet();
     let logging: Arc<dyn SzLogging> = Arc::from(logging());
@@ -704,7 +771,6 @@ fn test_capture_thread_logs() {
 
 #[test]
 #[serial]
-#[ignore = "drops while 8 threads log: needs the GDEV-4960 native fix (Senzing >= 4.5.1/4.6.0)"]
 fn test_drop_from_another_thread_while_delivering() {
     let _reset = Reset::quiet();
     let logging: Arc<dyn SzLogging> = Arc::from(logging());
@@ -752,7 +818,6 @@ fn test_drop_from_another_thread_while_delivering() {
 
 #[test]
 #[serial]
-#[ignore = "record time and UTC JSONL need Senzing >= 4.5.1/4.6.0 (SzLogRecord, GDEV-4960)"]
 fn test_record_timestamp_is_utc_now_and_matches_jsonl() {
     let _reset = Reset::quiet();
     let logging = logging();
@@ -781,7 +846,7 @@ fn test_record_timestamp_is_utc_now_and_matches_jsonl() {
     );
 }
 
-/// The 4.5.0 lifecycle: register before init, run the engine, destroy, then unregister.
+/// Register before init, run the engine, destroy, then unregister.
 #[test]
 #[serial]
 fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
@@ -794,7 +859,8 @@ fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
     })?;
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-engine-test")?;
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-logging-engine-test")?;
+    let engine = session.get_engine()?;
     engine.add_record(
         "TEST",
         "LOGGING_1",
@@ -803,7 +869,7 @@ fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
     )?;
     drop(engine);
     ExampleEnvironment::cleanup(env)?;
-    drop(registration); // after destroy: nothing else logs
+    drop(registration);
 
     let entries = entries.lock().unwrap();
     eprintln!("captured {} engine records at TRACE", entries.len());
@@ -815,8 +881,8 @@ fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
     Ok(())
 }
 
-/// Concurrent delivery to a registration that stays in place (valid on 4.5.0): register before
-/// init, log from several engine threads, destroy, then unregister.
+/// Concurrent delivery to a registration that stays in place: register before init, log from
+/// several engine threads, destroy, then unregister.
 #[test]
 #[serial]
 fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
@@ -831,7 +897,8 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     })?;
 
     let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-concurrent-test")?;
-    let engine = env.get_engine()?;
+    let session = ExampleEnvironment::open_session(&env, "sz-rust-sdk-logging-concurrent-test")?;
+    let engine = session.get_engine()?;
     thread::scope(|s| {
         for t in 0..THREADS {
             let engine = &engine;
@@ -866,7 +933,7 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     Ok(())
 }
 
-/// A replaced default callback is no longer called and (4.5.0) is leaked, not freed.
+/// A replaced default callback is no longer called and is freed (native release hook).
 #[test]
 #[serial]
 fn test_default_callback_replaced_by_default_callback() {
@@ -905,8 +972,33 @@ fn test_default_callback_replaced_by_default_callback() {
     );
     assert!(collect(&rx1).is_empty(), "the replaced one is not");
     assert!(
-        !first_freed.load(Ordering::SeqCst),
-        "4.5.0: replaced closure is leaked"
+        first_freed.load(Ordering::SeqCst),
+        "the replaced closure is freed"
     );
-    assert!(!second_freed.load(Ordering::SeqCst));
+    assert!(
+        !second_freed.load(Ordering::SeqCst),
+        "the current one is kept"
+    );
+}
+
+/// `SzEnvironment_destroy` flushes a file default output: the file is complete once `destroy()`
+/// returns, without replacing the output. One short ERROR line stays in the stdio buffer unless
+/// something flushes it.
+#[test]
+#[serial]
+fn test_destroy_flushes_the_default_file_output() -> SzResult<()> {
+    let _reset = Reset::quiet();
+    let logging = logging();
+    let path = scratch_dir().join("destroy-flush.log");
+    logging.set_default_log_level(SzLogLevel::Error)?;
+    logging.set_default_output(SzLogOutput::file(&path))?;
+    let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-flush-test")?;
+    emit_error("destroy-flush-marker");
+    ExampleEnvironment::cleanup(env)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| SzError::unknown(e.to_string()))?;
+    assert!(
+        text.contains("destroy-flush-marker"),
+        "destroy flushed the file: {text:?}"
+    );
+    Ok(())
 }

@@ -46,10 +46,11 @@ cargo run --example 2>&1 | grep "available examples"
 
 Examples demonstrating SDK initialization and environment setup.
 
-| Example                | Description                              | Run Command                                |
-| ---------------------- | ---------------------------------------- | ------------------------------------------ |
-| `environment_and_hubs` | Initialize SDK and get component handles | `cargo run --example environment_and_hubs` |
-| `engine_priming`       | Prime the engine for optimal performance | `cargo run --example engine_priming`       |
+| Example                | Description                                                    | Run Command                                |
+| ---------------------- | -------------------------------------------------------------- | ------------------------------------------ |
+| `environment_and_hubs` | Initialize SDK and get component handles                       | `cargo run --example environment_and_hubs` |
+| `engine_priming`       | Prime the engine for optimal performance                       | `cargo run --example engine_priming`       |
+| `session_cache`        | Farm process: sessions on demand, shed idle (`SzSessionCache`) | `cargo run --example session_cache`        |
 
 ### 📥 Loading
 
@@ -97,15 +98,14 @@ Examples demonstrating record deletion and impact analysis.
 
 ### 📝 Logging
 
-Senzing's native log output through `SzLogging` (`env.get_logging()?`). On Senzing 4.5.0, change outputs and
-registrations only while no engine threads are running (before the first engine init or after `destroy()`); the
-log level can change at any time.
+Senzing's native log output through `SzLogging` (`env.get_logging()?`). Every logging call may be made at any
+time, from any thread, including from inside a callback.
 
 | Example               | Description                                                                 | Run Command                                            |
 | --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------ |
 | `forward_to_log`      | Forward Senzing log records to the `log` crate (cargo feature `log`)         | `cargo run --example forward_to_log --features log`    |
 | `jsonl_file`          | Write the default log output to a JSONL file                                | `cargo run --example jsonl_file`                       |
-| `default_output_file` | Send the default log output to a file (truncate; append needs >= 4.5.1)      | `cargo run --example default_output_file`              |
+| `default_output_file` | Send the default log output to a file (truncate, then append)               | `cargo run --example default_output_file`              |
 | `verbose_toggle`      | Turn verbose logging on/off at runtime from a signal                        | `cargo run --example verbose_toggle`                   |
 | `module_stats`        | Count log messages per module and level with a closure callback             | `cargo run --example module_stats`                     |
 | `stream_to_channel`   | Stream log messages to a console through a bounded channel (never blocks)   | `cargo run --example stream_to_channel`                |
@@ -144,8 +144,9 @@ Examples show proper error handling:
 use sz_rust_sdk::prelude::*;
 
 fn example() -> SzResult<()> {
-    let env = SzEnvironmentCore::new("example", &settings, false)?;
-    let engine = ExampleEnvironment::get_engine_with_setup(&env)?;
+    let env = ExampleEnvironment::initialize("example")?;
+    let session = ExampleEnvironment::open_session(&env, "example")?;
+    let engine = session.get_engine()?;
 
     match engine.add_record("DS", "ID", "{}", None) {
         Ok(result) => println!("Success: {}", result),
@@ -265,17 +266,23 @@ These examples can be integrated into larger applications:
 use sz_rust_sdk::prelude::*;
 
 pub struct MyApplication {
-    env: SzEnvironmentCore,
+    env: std::sync::Arc<SzEnvironmentCore>,
+    session: SzSessionCore,
 }
 
 impl MyApplication {
-    pub fn new(settings: &str) -> SzResult<Self> {
-        let env = SzEnvironmentCore::new("my-app", settings, false)?;
-        Ok(Self { env })
+    pub fn new(runtime_settings: &str, repository_settings: &str) -> SzResult<Self> {
+        let env = SzEnvironmentCore::get_instance("my-app", runtime_settings, false)?;
+        let session = env
+            .session_builder()
+            .name("customers")
+            .settings(repository_settings)
+            .open()?;
+        Ok(Self { env, session })
     }
 
     pub fn load_customer(&mut self, customer_data: &str) -> SzResult<String> {
-        let engine = ExampleEnvironment::get_engine_with_setup(&self.env)?;
+        let engine = self.session.get_engine()?;
         engine.add_record("CUSTOMERS", "ID", customer_data, None)
     }
 }

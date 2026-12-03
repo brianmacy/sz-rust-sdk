@@ -39,7 +39,8 @@ fn emit_error(marker: &str) {
     let path = blocker.join(format!("{marker}.log"));
     let path = CString::new(path.to_str().unwrap()).unwrap();
     let file = i32::try_from(sz_rust_sdk_ffi::logging::SzLogOutputType_SZ_LOG_OUTPUT_FILE).unwrap();
-    // SAFETY: a NUL-terminated path that outlives the call; 4.5.0 returns void.
+    // SAFETY: a NUL-terminated path that outlives the call. It returns -2 (cannot open) after
+    // logging the ERROR this helper wants; the status is not needed.
     unsafe { sz_rust_sdk_ffi::logging::SzLogging_setDefaultOutput(file, path.as_ptr()) };
 }
 
