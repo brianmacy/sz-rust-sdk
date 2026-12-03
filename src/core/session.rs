@@ -181,6 +181,10 @@ impl SzSessionCore {
     ///
     /// Only SENZ9833 returns the session.
     ///
+    /// Retrying a SENZ9833 close can return [`SzError::SessionClosed`] (SENZ9818): a concurrent
+    /// environment destroy or close finished the session in between. The session is closed, so
+    /// treat it as success.
+    ///
     /// # Blocking: do not `?` a timed-out close
     ///
     /// `session.close()?` converts the error into an [`SzError`] and drops the session it carries;
