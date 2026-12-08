@@ -16,11 +16,12 @@ use sz_rust_sdk::helpers::ExampleEnvironment;
 use sz_rust_sdk::prelude::*;
 
 fn main() -> SzResult<()> {
-    // Enable verbose logging to debug the native SDK behavior
-    unsafe { std::env::set_var("SENZING_DEBUG", "1") };
-
     // Initialize the Senzing environment using ExampleEnvironment helper
     let env = ExampleEnvironment::initialize("register-data-sources")?;
+
+    // Native logging defaults to ERROR; raise it through SzLogging to debug the native SDK
+    env.get_logging()?
+        .set_default_log_level(SzLogLevel::Debug)?;
     let session = ExampleEnvironment::open_session(&env, "register-data-sources")?;
 
     // Ensure engine is initialized first (this sets up configuration with default data sources)

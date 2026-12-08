@@ -29,7 +29,7 @@ fn test_failed_init_is_seen_by_all_threads() {
     let handles: Vec<_> = (0..WORKER_COUNT)
         .map(|_| {
             thread::spawn(move || {
-                SzEnvironmentCore::get_instance("sz-rust-sdk-init-failure-test", bad_runtime, false)
+                SzEnvironmentCore::get_instance("sz-rust-sdk-init-failure-test", bad_runtime)
                     .map(|_| ())
             })
         })
@@ -68,7 +68,7 @@ fn test_failed_init_is_seen_by_all_threads() {
 #[serial]
 fn test_failed_init_leaves_the_thread_free_for_the_next_lifecycle_call() -> SzResult<()> {
     let bad_runtime = r#"{"SQL":{"CONNECTION":"bogus://not-a-real-backend"}}"#;
-    let error = SzEnvironmentCore::get_instance("sz-rust-sdk-init-mark-test", bad_runtime, false)
+    let error = SzEnvironmentCore::get_instance("sz-rust-sdk-init-mark-test", bad_runtime)
         .map(|_| ())
         .expect_err("a session group in the runtime settings is refused");
     assert_eq!(error.error_code(), Some(WRONG_TIER), "{error}");
@@ -110,7 +110,7 @@ fn test_failed_session_open_keeps_native_error() -> SzResult<()> {
 #[serial]
 fn test_invalid_settings_string_is_string_conversion() {
     for attempt in 0..2 {
-        match SzEnvironmentCore::get_instance("sz-rust-sdk-nul-settings-test", "{\0}", false) {
+        match SzEnvironmentCore::get_instance("sz-rust-sdk-nul-settings-test", "{\0}") {
             Err(SzError::StringConversion(_)) => {}
             Err(other) => panic!("attempt {attempt}: expected StringConversion, got: {other}"),
             Ok(_) => panic!("attempt {attempt}: settings with a NUL must be rejected"),

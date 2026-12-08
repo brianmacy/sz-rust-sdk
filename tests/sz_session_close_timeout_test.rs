@@ -22,7 +22,7 @@ fn a_timed_out_close_returns_the_session_for_a_retry() -> SzResult<()> {
         serde_json::from_str(&ExampleEnvironment::runtime_settings()?)
             .map_err(|e| SzError::configuration(e.to_string()))?;
     settings["PIPELINE"]["SESSION_CLOSE_TIMEOUT_MS"] = CLOSE_TIMEOUT_MS.into();
-    let env = SzEnvironmentCore::get_instance("sz-close-timeout", &settings.to_string(), false)?;
+    let env = SzEnvironmentCore::get_instance("sz-close-timeout", &settings.to_string())?;
     let session =
         ExampleEnvironment::open_session_with_data_sources(&env, "sz_close_timeout", &["TEST"])?;
     let engine = session.get_engine()?;

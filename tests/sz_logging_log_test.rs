@@ -60,7 +60,7 @@ fn test_forward_to_log() -> SzResult<()> {
     log::set_logger(&COLLECTOR).expect("first logger in this process");
     log::set_max_level(log::LevelFilter::Trace);
 
-    let logging = SzEnvironmentCore::new("sz-logging-log-test", "{}", false)?.get_logging()?;
+    let logging = SzEnvironmentCore::new("sz-logging-log-test", "{}")?.get_logging()?;
     logging.set_default_output(SzLogOutput::Null)?;
     let forwarding = logging.forward_to_log(SzLogLevel::Error)?;
 

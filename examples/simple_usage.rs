@@ -18,7 +18,7 @@ fn main() -> SzResult<()> {
     let session_settings = r#"{"SQL": {"CONNECTION": "internal://na:na@/customers"}}"#;
 
     // Step 1: Create the environment (one per process)
-    let env = SzEnvironmentCore::get_instance("simple-example", runtime_settings, false)?;
+    let env = SzEnvironmentCore::get_instance("simple-example", runtime_settings)?;
 
     // Step 2: Open a session on the repository; an empty repository opens too
     let session = env

@@ -95,7 +95,6 @@ pub struct SzEnvironmentCore {
     module_name: String,
     ini_params: String,
     fingerprint: RuntimeFingerprint,
-    verbose_logging: bool,
 }
 
 /// Builder for the [`SzEnvironmentCore`] singleton (the runtime tier).
@@ -123,7 +122,6 @@ pub struct SzEnvironmentCore {
 pub struct SzEnvironmentCoreBuilder {
     module_name: String,
     settings: String,
-    verbose_logging: bool,
 }
 
 impl Default for SzEnvironmentCoreBuilder {
@@ -131,7 +129,6 @@ impl Default for SzEnvironmentCoreBuilder {
         Self {
             module_name: "SzRustSDK".to_string(),
             settings: "{}".to_string(),
-            verbose_logging: false,
         }
     }
 }
@@ -149,21 +146,15 @@ impl SzEnvironmentCoreBuilder {
         self
     }
 
-    /// Enables or disables verbose native logging.
-    pub fn verbose_logging(mut self, verbose_logging: bool) -> Self {
-        self.verbose_logging = verbose_logging;
-        self
-    }
-
     /// Returns the singleton environment, initializing it if none is active.
     ///
     /// # Errors
     ///
-    /// `SzError::Configuration` if an environment is already active with other runtime settings
-    /// or verbose logging; the native init error (e.g. SENZ9814: other runtime settings than the
+    /// `SzError::Configuration` if an environment is already active with other runtime settings;
+    /// the native init error (e.g. SENZ9814: other runtime settings than the
     /// process first initialized with) when initializing fails.
     pub fn build(self) -> SzResult<Arc<SzEnvironmentCore>> {
-        SzEnvironmentCore::get_or_create(&self.module_name, &self.settings, self.verbose_logging)
+        SzEnvironmentCore::get_or_create(&self.module_name, &self.settings)
     }
 }
 
@@ -230,29 +221,17 @@ impl SzEnvironmentCore {
     ///
     /// * `module_name` - Name of the module for logging purposes
     /// * `ini_params` - JSON string containing the runtime settings
-    /// * `verbose_logging` - Whether to enable verbose logging
-    pub fn new(module_name: &str, ini_params: &str, verbose_logging: bool) -> SzResult<Self> {
-        Ok(Self::with_params(
-            module_name,
-            ini_params,
-            verbose_logging,
-            false,
-        ))
+    pub fn new(module_name: &str, ini_params: &str) -> SzResult<Self> {
+        Ok(Self::with_params(module_name, ini_params, false))
     }
 
-    fn with_params(
-        module_name: &str,
-        ini_params: &str,
-        verbose_logging: bool,
-        owns_native: bool,
-    ) -> Self {
+    fn with_params(module_name: &str, ini_params: &str, owns_native: bool) -> Self {
         Self {
             is_destroyed: AtomicBool::new(false),
             owns_native,
             module_name: module_name.to_string(),
             ini_params: ini_params.to_string(),
             fingerprint: RuntimeFingerprint::of(ini_params),
-            verbose_logging,
         }
     }
 
@@ -263,7 +242,7 @@ impl SzEnvironmentCore {
 
     /// Creates a plain environment value with default parameters (see [`new`](Self::new)).
     pub fn new_default() -> SzResult<Self> {
-        Self::new("SzRustSDK", "{}", false)
+        Self::new("SzRustSDK", "{}")
     }
 
     /// Gets or creates the global singleton SzEnvironmentCore instance.
@@ -279,7 +258,6 @@ impl SzEnvironmentCore {
     ///
     /// * `module_name` - Name of the module for logging purposes
     /// * `ini_params` - JSON string containing the runtime settings
-    /// * `verbose_logging` - Whether to enable verbose logging
     ///
     /// # Arc Reference Count Behavior
     ///
@@ -297,21 +275,13 @@ impl SzEnvironmentCore {
     /// assert!(Arc::ptr_eq(&env, &env2)); // Same instance
     /// # Ok::<(), SzError>(())
     /// ```
-    pub fn get_instance(
-        module_name: &str,
-        ini_params: &str,
-        verbose_logging: bool,
-    ) -> SzResult<Arc<Self>> {
-        Self::get_or_create(module_name, ini_params, verbose_logging)
+    pub fn get_instance(module_name: &str, ini_params: &str) -> SzResult<Arc<Self>> {
+        Self::get_or_create(module_name, ini_params)
     }
 
     /// Returns the active singleton, or initializes the native environment and stores a new one
     /// only on success.
-    fn get_or_create(
-        module_name: &str,
-        ini_params: &str,
-        verbose_logging: bool,
-    ) -> SzResult<Arc<Self>> {
+    fn get_or_create(module_name: &str, ini_params: &str) -> SzResult<Arc<Self>> {
         refuse_lifecycle_reentry("SzEnvironmentCore::get_instance")?;
         let mut env_guard = lock(global());
 
@@ -319,11 +289,9 @@ impl SzEnvironmentCore {
             && !existing_env.is_destroyed()
         {
             // The module name only names the process in logs, so it may differ.
-            if existing_env.fingerprint != RuntimeFingerprint::of(ini_params)
-                || existing_env.verbose_logging != verbose_logging
-            {
+            if existing_env.fingerprint != RuntimeFingerprint::of(ini_params) {
                 return Err(SzError::configuration(
-                    "Cannot change the runtime settings or verbose logging of the active \
+                    "Cannot change the runtime settings of the active \
                      SzEnvironmentCore: the native runtime keeps the settings it was first \
                      initialized with for the life of the process (SENZ9814 after a destroy)",
                 ));
@@ -331,18 +299,13 @@ impl SzEnvironmentCore {
             return Ok(existing_env.clone());
         }
 
-        let env = Self::with_params(module_name, ini_params, verbose_logging, true);
+        let env = Self::with_params(module_name, ini_params, true);
         let module = str_to_c_string(module_name)?;
         let settings = str_to_c_string(ini_params)?;
         let _lifecycle = LifecycleScope::enter();
         // SAFETY: NUL-terminated strings alive for the call.
-        let return_code = unsafe {
-            crate::ffi::SzEnvironment_init(
-                module.as_ptr(),
-                settings.as_ptr(),
-                i64::from(verbose_logging),
-            )
-        };
+        let return_code =
+            unsafe { crate::ffi::SzEnvironment_init(module.as_ptr(), settings.as_ptr()) };
         check_rc(return_code, SzComponent::Environment)?;
         let env = Arc::new(env);
         *env_guard = Some(env.clone());
@@ -434,11 +397,6 @@ impl SzEnvironmentCore {
         &self.ini_params
     }
 
-    /// Get the verbose logging setting used by this environment
-    pub fn get_verbose_logging(&self) -> bool {
-        self.verbose_logging
-    }
-
     /// Get the module name used by this environment
     pub fn get_module_name(&self) -> &str {
         &self.module_name
@@ -504,14 +462,14 @@ mod logging_tests {
 
     #[test]
     fn test_get_logging_needs_no_native_init() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
+        let env = SzEnvironmentCore::new("logging-unit", "{}").unwrap();
         assert!(env.get_logging().is_ok());
         assert!(!env.owns_native, "get_logging must not init");
     }
 
     #[test]
     fn test_get_logging_on_destroyed_environment() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
+        let env = SzEnvironmentCore::new("logging-unit", "{}").unwrap();
         env.is_destroyed.store(true, Ordering::Relaxed);
         // Unlike the component getters: logging works after destroy.
         assert!(env.get_product().is_err(), "component getters refuse");

@@ -95,7 +95,7 @@ pub trait SzEnvironment: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// # let settings = "{}";
-    /// let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
+    /// let env = SzEnvironmentCore::get_instance("my-app", settings)?;
     /// let logging = env.get_logging()?;
     /// let registration = logging.register(SzLogLevel::Info, |record| {
     ///     eprintln!("{:?} {} {}", record.session(), record.level(), record);
@@ -1993,7 +1993,7 @@ pub trait SzProduct: Send + Sync {
 /// All state lives in native: each method is one native call, and each registration is its own
 /// native registration. Every method may be called at any time, from any thread, including from
 /// inside a callback. See [`crate::logging`] for the callback rules, the closure lifetime and
-/// `verbose_logging`.
+/// the default output set by environment initialization.
 ///
 /// **A callback must not close or drop a session, or destroy the environment** (it can run inside
 /// a call on that session: see [`SzError::CloseInCall`](crate::SzError::CloseInCall)).
@@ -2166,7 +2166,7 @@ pub trait SzLogging: Send + Sync {
     /// Sets the default output's format (`SzLogging_setDefaultFormatter`). Registered callbacks keep
     /// their own format, and [`set_default_output`](Self::set_default_output) keeps this one.
     ///
-    /// Marks native logging as user-configured: from then on an init's `verbose_logging` no longer
+    /// Marks native logging as user-configured: from then on environment initialization no longer
     /// changes the default level or format.
     ///
     /// # Examples
@@ -2243,8 +2243,8 @@ pub trait SzLogging: Send + Sync {
     /// use sz_rust_sdk::prelude::*;
     ///
     /// let logging = env.get_logging()?;
-    /// let verbose = logging.get_default_log_level()? <= SzLogLevel::Debug;
-    /// # let _ = verbose;
+    /// let debugging = logging.get_default_log_level()? <= SzLogLevel::Debug;
+    /// # let _ = debugging;
     /// # Ok::<(), SzError>(())
     /// ```
     ///

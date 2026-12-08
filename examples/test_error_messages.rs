@@ -14,7 +14,7 @@ fn main() -> SzResult<()> {
     println!("Testing with malformed JSON settings:");
     println!("Settings: {bad_settings}");
 
-    match SzEnvironmentCore::new("test-error", bad_settings, true) {
+    match SzEnvironmentCore::new("test-error", bad_settings) {
         Ok(_) => println!("Unexpected success"),
         Err(e) => {
             println!("Error occurred: {e:?}");
@@ -39,7 +39,7 @@ fn main() -> SzResult<()> {
 
     let invalid_settings = "not json at all";
 
-    match SzEnvironmentCore::new("test-error2", invalid_settings, true) {
+    match SzEnvironmentCore::new("test-error2", invalid_settings) {
         Ok(_) => println!("Unexpected success"),
         Err(e) => {
             println!("Error occurred: {e:?}");

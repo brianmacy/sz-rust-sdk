@@ -62,7 +62,7 @@ fn runtime_settings() -> SzResult<Value> {
 
 /// The process's environment, on [`runtime_settings`].
 fn environment() -> SzResult<Arc<SzEnvironmentCore>> {
-    SzEnvironmentCore::get_instance("sz-session-cache", &runtime_settings()?.to_string(), false)
+    SzEnvironmentCore::get_instance("sz-session-cache", &runtime_settings()?.to_string())
 }
 
 /// The close timeout this process runs with.

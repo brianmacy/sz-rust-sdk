@@ -24,7 +24,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 fn logging() -> Box<dyn SzLogging> {
     // get_logging performs no native init, so a plain (non-singleton) environment is enough.
-    SzEnvironmentCore::new("sz-logging-test", "{}", false)
+    SzEnvironmentCore::new("sz-logging-test", "{}")
         .and_then(|env| env.get_logging())
         .expect("get_logging")
 }

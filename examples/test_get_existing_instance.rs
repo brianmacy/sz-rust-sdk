@@ -55,7 +55,7 @@ fn main() -> SzResult<()> {
 
     // Test 4: Try to call get_instance with same parameters - should succeed
     println!("\n4. Testing get_instance() with same parameters...");
-    let env2 = SzEnvironmentCore::get_instance("test-module-1", settings, false)?;
+    let env2 = SzEnvironmentCore::get_instance("test-module-1", settings)?;
     println!(
         "✅ get_instance() with same parameters succeeded: {:p}",
         std::sync::Arc::as_ptr(&env2)
@@ -71,13 +71,13 @@ fn main() -> SzResult<()> {
 
     // Test 5: Try to call get_instance with different module name - should succeed (module name can differ)
     println!("\n5. Testing get_instance() with different module name...");
-    match SzEnvironmentCore::get_instance("test-module-2", settings, false) {
+    match SzEnvironmentCore::get_instance("test-module-2", settings) {
         Ok(env3) => {
             println!(
                 "✅ get_instance() with different module name succeeded (module names can differ)"
             );
 
-            // Should return the same instance since settings and verbose match
+            // Should return the same instance since settings match
             let same_as_first = std::sync::Arc::ptr_eq(&env1, &env3);
             if same_as_first {
                 println!("✅ Returned the same singleton instance despite different module name");
@@ -102,7 +102,7 @@ fn main() -> SzResult<()> {
     different["PIPELINE"]["LICENSESTRINGBASE64"] = serde_json::json!("different");
     let different_settings = different.to_string();
     let different_settings = different_settings.as_str();
-    match SzEnvironmentCore::get_instance("test-module-1", different_settings, false) {
+    match SzEnvironmentCore::get_instance("test-module-1", different_settings) {
         Ok(_) => {
             println!("❌ ERROR: get_instance() with different ini_params should have failed!");
             return Err(SzError::unknown("Parameter validation failed".to_string()));
@@ -112,20 +112,8 @@ fn main() -> SzResult<()> {
         }
     }
 
-    // Test 7: Try to call get_instance with different verbose_logging - should fail
-    println!("\n7. Testing get_instance() with different verbose_logging...");
-    match SzEnvironmentCore::get_instance("test-module-1", settings, true) {
-        Ok(_) => {
-            println!("❌ ERROR: get_instance() with different verbose_logging should have failed!");
-            return Err(SzError::unknown("Parameter validation failed".to_string()));
-        }
-        Err(e) => {
-            println!("✅ get_instance() with different verbose_logging correctly failed: {e}");
-        }
-    }
-
-    // Test 8: Test that we can still get the existing instance
-    println!("\n8. Testing that existing instance can still be retrieved...");
+    // Test 7: Test that we can still get the existing instance
+    println!("\n7. Testing that existing instance can still be retrieved...");
     let test_env = SzEnvironmentCore::get_existing_instance()?;
     println!(
         "✅ Existing instance retrieved successfully: {:p}",

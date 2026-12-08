@@ -96,7 +96,7 @@ The Senzing Rust SDK provides safe, idiomatic Rust bindings to the Senzing Entit
 
 "Help me trace through why a specific entity resolution decision was made"
 
-"Send Senzing's logs to my service's logger and turn on verbose logging while I debug"
+"Send Senzing's logs to my service's logger and raise the log level while I debug"
 ```
 
 ### Advanced Features
@@ -121,7 +121,7 @@ let engine = session.get_engine()?;
 
 // Custom initialization: runtime settings for the environment, session settings per repository
 let runtime = r#"{"PIPELINE":{"CONFIGPATH":"/etc/opt/senzing","RESOURCEPATH":"/opt/senzing/er/resources","SUPPORTPATH":"/opt/senzing/data"}}"#;
-let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
+let env = SzEnvironmentCore::get_instance("my-app", runtime)?;
 let session = env
     .session_builder()
     .name("customers")

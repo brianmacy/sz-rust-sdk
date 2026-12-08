@@ -22,7 +22,7 @@ fn main() -> SzResult<()> {
 
     println!("Testing with settings that should trigger SENZ7220...");
 
-    match SzEnvironmentCore::new("test-senz7220", &settings, false) {
+    match SzEnvironmentCore::new("test-senz7220", &settings) {
         Ok(_) => println!("Unexpected success"),
         Err(e) => {
             println!("Error occurred: {e:?}");

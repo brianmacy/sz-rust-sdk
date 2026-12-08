@@ -29,7 +29,7 @@
 //!         "SUPPORTPATH": "/opt/senzing/data"
 //!     }
 //! }"#;
-//! let env = SzEnvironmentCore::get_instance("my-app", runtime_settings, false)?;
+//! let env = SzEnvironmentCore::get_instance("my-app", runtime_settings)?;
 //!
 //! // A session: one per repository, opened with that repository's SESSION settings
 //! let session = env
