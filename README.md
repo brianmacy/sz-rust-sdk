@@ -139,7 +139,7 @@ fn main() -> SzResult<()> {
             "SUPPORTPATH": "/opt/homebrew/opt/senzing/data"
         }
     }"#;
-    let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
+    let env = SzEnvironmentCore::get_instance("my-app", runtime)?;
 
     // One session per repository: its settings are the session groups (SQL, ER, ...)
     let session = env
@@ -552,9 +552,9 @@ call finishes. A replaced default callback is freed the same way.
 is destroyed, and at process exit. A path native cannot open returns `BadInput`, and the previous
 output is kept.
 
-**`verbose_logging`:** environment initialization (`SzEnvironment_init`) applies the environment's
-`verbose_logging` level and the Legacy format to the default output unless you configured them
-first. `set_default_log_level`, `set_default_format` and `set_default_callback` count as
+**Initialization and the default output:** environment initialization (`SzEnvironment_init`) takes
+no verbose flag; it sets the default output to level ERROR and the Legacy format unless you
+configured them first. Raise the level with `set_default_log_level`. `set_default_log_level`, `set_default_format` and `set_default_callback` count as
 configuration; `set_default_output` and `register*` do not. Opening a session does not touch
 logging.
 

@@ -515,7 +515,7 @@ mod tests {
         let mut settings: serde_json::Value =
             serde_json::from_str(&ExampleEnvironment::runtime_settings()?)?;
         settings["PIPELINE"]["SESSION_CLOSE_TIMEOUT_MS"] = CLOSE_TIMEOUT_MS.into();
-        let env = SzEnvironmentCore::get_instance("sz-cache-unit", &settings.to_string(), false)?;
+        let env = SzEnvironmentCore::get_instance("sz-cache-unit", &settings.to_string())?;
         let repository = "sz_cache_unit_close_timeout";
         let session =
             ExampleEnvironment::open_session_with_data_sources(&env, repository, &["TEST"])?;

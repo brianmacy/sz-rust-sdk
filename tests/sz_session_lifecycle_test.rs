@@ -81,8 +81,7 @@ fn reinit_after_destroy_requires_same_runtime_settings() -> SzResult<()> {
     let mut mismatched: Value = serde_json::from_str(&settings)?;
     mismatched[changed["group"].as_str().unwrap_or_default()]
         [changed["key"].as_str().unwrap_or_default()] = changed["value"].clone();
-    let refused =
-        SzEnvironmentCore::get_instance("reinit-mismatch", &mismatched.to_string(), false);
+    let refused = SzEnvironmentCore::get_instance("reinit-mismatch", &mismatched.to_string());
     assert!(
         matches!(&refused, Err(e) if e.error_code() == Some(9814)),
         "{:?}",
@@ -90,7 +89,7 @@ fn reinit_after_destroy_requires_same_runtime_settings() -> SzResult<()> {
     );
     assert!(SzEnvironmentCore::try_get_instance().is_none_or(|e| e.is_destroyed()));
 
-    let again = SzEnvironmentCore::get_instance("reinit-after-destroy", &settings, false)?;
+    let again = SzEnvironmentCore::get_instance("reinit-after-destroy", &settings)?;
     assert!(!again.is_destroyed());
     drop(config);
     drop(engine);
@@ -110,11 +109,11 @@ fn get_instance_refuses_changed_runtime_settings() -> SzResult<()> {
     let mut other: Value = serde_json::from_str(env.get_ini_params())?;
     other[changed["group"].as_str().unwrap_or_default()]
         [changed["key"].as_str().unwrap_or_default()] = changed["value"].clone();
-    let refused = SzEnvironmentCore::get_instance("changed-settings", &other.to_string(), false);
+    let refused = SzEnvironmentCore::get_instance("changed-settings", &other.to_string());
     assert!(matches!(refused, Err(SzError::Configuration(_))));
     // The same settings, re-serialized in another key order, are the same runtime.
     let same: Value = serde_json::from_str(env.get_ini_params())?;
-    let again = SzEnvironmentCore::get_instance("changed-settings", &same.to_string(), false)?;
+    let again = SzEnvironmentCore::get_instance("changed-settings", &same.to_string())?;
     assert!(Arc::ptr_eq(&env, &again));
     drop(again);
     ExampleEnvironment::cleanup(env)
@@ -303,7 +302,7 @@ fn rewrite_snapshot_metaphone(path: &std::path::Path, version: Value) -> SzResul
 fn non_owning_environment_refuses_to_open_sessions() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("non-owning-env")?;
     let runtime = env.get_ini_params().to_string();
-    let plain = SzEnvironmentCore::new("non-owning-env", &runtime, false)?;
+    let plain = SzEnvironmentCore::new("non-owning-env", &runtime)?;
     let refused = plain
         .session_builder()
         .name("non-owning-env")

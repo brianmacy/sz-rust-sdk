@@ -77,7 +77,6 @@ impl SenzingGuard {
     ///
     /// * `module_name` - Name for logging purposes
     /// * `ini_params` - JSON string with Senzing configuration
-    /// * `verbose_logging` - Enable verbose logging
     ///
     /// # Example
     ///
@@ -87,14 +86,14 @@ impl SenzingGuard {
     ///
     /// # let env = ExampleEnvironment::initialize("doctest_guard_new")?;
     /// # let session = ExampleEnvironment::open_session(&env, "doctest_guard_new")?;
-    /// // SenzingGuard::new(name, settings, verbose) initializes directly.
+    /// // SenzingGuard::new(name, settings) initializes directly.
     /// // Here we use from_env with a pre-initialized environment:
     /// let guard = SenzingGuard::from_env(env);
     /// let product = guard.get_product()?;
     /// # Ok::<(), SzError>(())
     /// ```
-    pub fn new(module_name: &str, ini_params: &str, verbose_logging: bool) -> SzResult<Self> {
-        let env = super::SzEnvironmentCore::get_instance(module_name, ini_params, verbose_logging)?;
+    pub fn new(module_name: &str, ini_params: &str) -> SzResult<Self> {
+        let env = super::SzEnvironmentCore::get_instance(module_name, ini_params)?;
         Ok(Self { env: Some(env) })
     }
 

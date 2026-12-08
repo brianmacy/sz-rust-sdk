@@ -55,7 +55,7 @@ fn test_environment_initialization_with_expected_error() {
         }
     }"#;
 
-    let env_result = SzEnvironmentCore::new("sz-rust-sdk-test", settings, false);
+    let env_result = SzEnvironmentCore::new("sz-rust-sdk-test", settings);
 
     // We expect this to fail with a specific Senzing error, which proves FFI is working
     match env_result {

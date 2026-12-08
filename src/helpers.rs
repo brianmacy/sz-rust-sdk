@@ -234,20 +234,8 @@ impl ExampleEnvironment {
     ///
     /// Returns `SzError` if the native environment cannot be initialized.
     pub fn initialize(instance_name: &str) -> SzResult<std::sync::Arc<SzEnvironmentCore>> {
-        Self::initialize_with_logging(instance_name, false)
-    }
-
-    /// As [`initialize`](Self::initialize), with verbose native logging.
-    pub fn initialize_verbose(instance_name: &str) -> SzResult<std::sync::Arc<SzEnvironmentCore>> {
-        Self::initialize_with_logging(instance_name, true)
-    }
-
-    fn initialize_with_logging(
-        instance_name: &str,
-        verbose: bool,
-    ) -> SzResult<std::sync::Arc<SzEnvironmentCore>> {
         let settings = Self::runtime_settings()?;
-        SzEnvironmentCore::get_instance(instance_name, &settings, verbose)
+        SzEnvironmentCore::get_instance(instance_name, &settings)
     }
 
     /// The runtime settings [`initialize`](Self::initialize) uses:

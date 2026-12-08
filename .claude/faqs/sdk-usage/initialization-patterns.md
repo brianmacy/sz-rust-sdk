@@ -33,7 +33,7 @@ let session = ExampleEnvironment::open_session(&env, "my-repo")?;
 
 ```rust
 let runtime = r#"{"PIPELINE": {...}}"#;                     // runtime groups only
-let env = SzEnvironmentCore::get_instance("my-app", runtime, false)?;
+let env = SzEnvironmentCore::get_instance("my-app", runtime)?;
 let session = env
     .session_builder()
     .name("customers")                                     // unique among open sessions
@@ -50,7 +50,7 @@ env.destroy()?;
 - `get_instance` initializes the runtime eagerly and stores the instance only on success, so a
   failed init is never cached: every caller gets the native error.
 - The runtime settings are fixed for the life of the process: `get_instance` with different
-  settings or verbose flag is a `Configuration` error; after `destroy()`, SENZ9814.
+  settings is a `Configuration` error; after `destroy()`, SENZ9814.
 - A repository with no registered config still opens (so its config manager can register one);
   its engine reports SENZ9836 until `session.reinitialize(id)`.
 

@@ -272,7 +272,7 @@ pub struct MyApplication {
 
 impl MyApplication {
     pub fn new(runtime_settings: &str, repository_settings: &str) -> SzResult<Self> {
-        let env = SzEnvironmentCore::get_instance("my-app", runtime_settings, false)?;
+        let env = SzEnvironmentCore::get_instance("my-app", runtime_settings)?;
         let session = env
             .session_builder()
             .name("customers")

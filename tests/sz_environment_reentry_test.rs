@@ -17,7 +17,7 @@ use sz_rust_sdk::prelude::*;
 const HANG_GUARD: Duration = Duration::from_secs(30);
 
 fn logging() -> Box<dyn SzLogging> {
-    SzEnvironmentCore::new("sz-reentry-test", "{}", false)
+    SzEnvironmentCore::new("sz-reentry-test", "{}")
         .and_then(|env| env.get_logging())
         .expect("get_logging")
 }
@@ -36,7 +36,7 @@ fn without_hang<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) ->
 type Seen = Arc<Mutex<Option<SzResult<()>>>>;
 
 /// `destroy()` from a log callback while this thread runs `SzEnvironment_init` (the window where
-/// native delivers records on the lifecycle thread: a verbose init logs there; a destroy delivers
+/// native delivers records on the lifecycle thread: an init logs there at TRACE; a destroy delivers
 /// no records to callbacks, measured with a TRACE registration and an open session).
 #[test]
 #[serial]
@@ -46,7 +46,7 @@ fn destroy_from_log_callback_during_init_is_close_in_call() {
         let initializer: Arc<Mutex<Option<thread::ThreadId>>> = Arc::default();
         let (sink, armed) = (Arc::clone(&seen), Arc::clone(&initializer));
         // Not destroyed, so `destroy()` goes past its already-destroyed shortcut.
-        let other = SzEnvironmentCore::new("sz-reentry-other", "{}", false).expect("new");
+        let other = SzEnvironmentCore::new("sz-reentry-other", "{}").expect("new");
         let registration = logging()
             .register(SzLogLevel::Trace, move |_record| {
                 if *armed.lock().unwrap() != Some(thread::current().id()) {
@@ -58,14 +58,19 @@ fn destroy_from_log_callback_during_init_is_close_in_call() {
                 }
             })
             .expect("register");
+        // Configuring the default level first makes native keep it (init would otherwise set ERROR),
+        // so the init below logs at TRACE.
+        logging()
+            .set_default_log_level(SzLogLevel::Trace)
+            .expect("level");
         *initializer.lock().unwrap() = Some(thread::current().id());
-        let env = ExampleEnvironment::initialize_verbose("sz-reentry-destroy").expect("initialize");
+        let env = ExampleEnvironment::initialize("sz-reentry-destroy").expect("initialize");
         *initializer.lock().unwrap() = None;
         drop(registration);
         ExampleEnvironment::cleanup(env).expect("cleanup");
         seen.lock().unwrap().take()
     });
-    let inner = seen.expect("init logged on its own thread (verbose), so the callback ran");
+    let inner = seen.expect("init logged on its own thread (TRACE), so the callback ran");
     assert!(
         matches!(inner, Err(SzError::CloseInCall(_))),
         "a destroy from a callback during init: {inner:?}"
@@ -90,14 +95,19 @@ fn get_instance_from_log_callback_during_init_is_close_in_call() {
                 }
             })
             .expect("register");
+        // Configuring the default level first makes native keep it (init would otherwise set ERROR),
+        // so the init below logs at TRACE.
+        logging()
+            .set_default_log_level(SzLogLevel::Trace)
+            .expect("level");
         *initializer.lock().unwrap() = Some(thread::current().id());
-        let env = ExampleEnvironment::initialize_verbose("sz-reentry-init").expect("initialize");
+        let env = ExampleEnvironment::initialize("sz-reentry-init").expect("initialize");
         *initializer.lock().unwrap() = None;
         drop(registration);
         ExampleEnvironment::cleanup(env).expect("cleanup");
         seen.lock().unwrap().take()
     });
-    let inner = seen.expect("init logged on its own thread (verbose), so the callback ran");
+    let inner = seen.expect("init logged on its own thread (TRACE), so the callback ran");
     assert!(
         matches!(inner, Err(SzError::CloseInCall(_))),
         "a lifecycle call from a callback during init: {inner:?}"

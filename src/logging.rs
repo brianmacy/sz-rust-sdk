@@ -19,11 +19,12 @@
 //! replacing the default output, format or callback). There is no ordering rule around
 //! environment initialization or destroy.
 //!
-//! # `verbose_logging` and environment initialization
+//! # Environment initialization and the default output
 //!
 //! `SzEnvironment_init` (run by [`SzEnvironmentCore::get_instance`](crate::SzEnvironmentCore::get_instance))
-//! applies the environment's `verbose_logging` to the default output (level TRACE or ERROR,
-//! format [`Legacy`](SzLogFormat::Legacy)) **unless the application configured logging first**.
+//! takes no verbose flag. It sets the default output to level ERROR and format
+//! [`Legacy`](SzLogFormat::Legacy) **unless the application configured logging first**; raise the
+//! level through [`SzLogging`](crate::traits::SzLogging).
 //! [`set_default_log_level`](crate::traits::SzLogging::set_default_log_level),
 //! [`set_default_format`](crate::traits::SzLogging::set_default_format) and
 //! [`set_default_callback`](crate::traits::SzLogging::set_default_callback) count as
