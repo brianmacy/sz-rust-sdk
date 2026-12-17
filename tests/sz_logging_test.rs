@@ -397,13 +397,13 @@ fn test_default_callback_with_format() {
         collect(&rx).is_empty(),
         "replaced default callback is not called"
     );
-    // 4.5.0 has no release hook: the replaced closure is leaked, never freed.
-    assert!(!freed.load(Ordering::SeqCst));
+    // Replaced and idle: deactivated and dropped (its shell stays valid for native).
+    assert!(freed.load(Ordering::SeqCst), "replaced closure is dropped");
 }
 
 #[test]
 #[serial]
-fn test_drop_inside_own_callback_deactivates_and_leaks() {
+fn test_drop_inside_own_callback_deactivates_and_drops_after_return() {
     let _reset = Reset::quiet();
     let freed = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -423,10 +423,8 @@ fn test_drop_inside_own_callback_deactivates_and_leaks() {
     emit_error("self-drop-1");
     emit_error("self-drop-2");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "not called after its drop");
-    assert!(
-        !freed.load(Ordering::SeqCst),
-        "leaked: it may still be running on 4.5.0"
-    );
+    // Dropped when its own invocation returned; the inactive native registration stays.
+    assert!(freed.load(Ordering::SeqCst), "closure dropped once idle");
 }
 
 #[test]
@@ -806,7 +804,7 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     Ok(())
 }
 
-/// A replaced default callback is no longer called and (4.5.0) is leaked, not freed.
+/// A replaced default callback is no longer called, and its closure is dropped once idle.
 #[test]
 #[serial]
 fn test_default_callback_replaced_by_default_callback() {
@@ -842,8 +840,72 @@ fn test_default_callback_replaced_by_default_callback() {
     );
     assert!(collect(&rx1).is_empty(), "the replaced one is not");
     assert!(
-        !first_freed.load(Ordering::SeqCst),
-        "4.5.0: replaced closure is leaked"
+        first_freed.load(Ordering::SeqCst),
+        "replaced closure is dropped"
     );
-    assert!(!second_freed.load(Ordering::SeqCst));
+    assert!(!second_freed.load(Ordering::SeqCst), "current one is kept");
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
+    assert!(
+        second_freed.load(Ordering::SeqCst),
+        "replaced by an output: dropped"
+    );
+}
+
+/// Clears `UF_APPEND` and removes the file on every path, panics included: an append-only file
+/// cannot be deleted.
+#[cfg(target_os = "macos")]
+struct AppendOnlyFile {
+    path: PathBuf,
+    c_path: CString,
+}
+
+#[cfg(target_os = "macos")]
+impl AppendOnlyFile {
+    fn create(name: &str) -> Self {
+        let path = scratch_dir().join(name);
+        std::fs::write(&path, b"").expect("create file");
+        let c_path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
+        let file = Self { path, c_path };
+        // SAFETY: a NUL-terminated path; the owner may set UF_APPEND (append-only).
+        let rc = unsafe { libc::chflags(file.c_path.as_ptr(), libc::UF_APPEND) };
+        assert_eq!(rc, 0, "chflags UF_APPEND");
+        file
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AppendOnlyFile {
+    fn drop(&mut self) {
+        // SAFETY: as in `create`; clears the flags so the file can be removed.
+        unsafe { libc::chflags(self.c_path.as_ptr(), 0) };
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// An append-only file passes an append-mode open but not native's truncating one. The SDK
+/// pre-checks in native's mode, so it returns `BadInput`, never reaches native, and the previous
+/// default (here a default callback) keeps receiving records. (The callback-under-lock re-entry
+/// case is covered by the `core::logging` unit test.)
+#[cfg(target_os = "macos")]
+#[test]
+#[serial]
+fn test_default_output_append_only_file_is_bad_input_and_keeps_default() {
+    let _reset = Reset::quiet();
+    let file = AppendOnlyFile::create("append-only.log");
+    let (tx, rx) = mpsc::channel();
+    SzLogging::set_default(SzLogLevel::Error, move |r| {
+        let _ = tx.send(r.message().into_owned());
+    })
+    .unwrap();
+
+    let err = SzLogging::set_default_output(SzLogOutput::file(&file.path))
+        .expect_err("append-only file cannot be truncated");
+    assert!(err.is_bad_input(), "{err:?}");
+    assert!(err.to_string().contains("append-only.log"), "{err}");
+
+    emit_error("append-only-kept");
+    let message = rx
+        .recv_timeout(WAIT)
+        .expect("previous default still active");
+    assert!(message.contains("append-only-kept"), "{message}");
 }

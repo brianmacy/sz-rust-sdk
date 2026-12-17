@@ -98,8 +98,8 @@ Examples demonstrating record deletion and impact analysis.
 ### 📝 Logging
 
 Senzing's native log output through `SzLogging`, a static interface (`SzLogging::register(..)`; no environment needed). On Senzing 4.5.0, change outputs and
-registrations only while no engine threads are running (before the first engine init or after `destroy()`); the
-log level can change at any time.
+registrations only while no Senzing threads are running (before the first init of any subsystem — engine,
+diagnostic, config manager or product — or after `destroy()`); the log level can change at any time.
 
 | Example               | Description                                                                 | Run Command                                            |
 | --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------ |
