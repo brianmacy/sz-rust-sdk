@@ -175,10 +175,9 @@ struct CallbackProbe {
 #[serial]
 fn close_and_drop_inside_log_callback() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("close-in-callback")?;
-    let logging = env.get_logging()?;
     let level: SzLogLevel = common::scalar("log_probe_level")?.parse()?;
-    let previous = logging.get_effective_log_level()?;
-    logging.set_default_output(SzLogOutput::Null)?; // the DEBUG lines go to the callback only
+    let previous = SzLogging::get_effective_log_level()?;
+    SzLogging::set_default_output(SzLogOutput::Null)?; // the DEBUG lines go to the callback only
 
     for explicit in [true, false] {
         let name = format!("close-in-callback-{explicit}");
@@ -191,8 +190,8 @@ fn close_and_drop_inside_log_callback() -> SzResult<()> {
         }));
         let seen = Arc::clone(&probe);
         let wanted = name.clone();
-        logging.set_default_log_level(level)?;
-        let registration = logging.register(level, move |record| {
+        SzLogging::set_default_log_level(level)?;
+        let registration = SzLogging::register(level, move |record| {
             if record.session().as_deref() != Some(wanted.as_str()) {
                 return;
             }
@@ -211,7 +210,7 @@ fn close_and_drop_inside_log_callback() -> SzResult<()> {
         })?;
         let added = add_probe(engine.as_ref());
         drop(registration);
-        logging.set_default_log_level(previous)?;
+        SzLogging::set_default_log_level(previous)?;
 
         let probe = probe
             .lock()
@@ -233,7 +232,7 @@ fn close_and_drop_inside_log_callback() -> SzResult<()> {
         assert!(is_session_closed(&engine.get_stats()));
         ExampleEnvironment::open_session(&env, &name)?.close()?;
     }
-    logging.set_default_output(SzLogOutput::Stderr)?;
+    SzLogging::set_default_output(SzLogOutput::Stderr)?;
     ExampleEnvironment::cleanup(env)
 }
 
@@ -312,7 +311,6 @@ fn non_owning_environment_refuses_to_open_sessions() -> SzResult<()> {
         matches!(&refused, Err(SzError::Configuration(_))),
         "a non-owning environment opened a session: {refused:?}"
     );
-    assert!(plain.get_logging().is_ok(), "logging still works on it");
     ExampleEnvironment::cleanup(env)
 }
 

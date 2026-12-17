@@ -22,31 +22,21 @@ use sz_rust_sdk::prelude::*;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn logging() -> Box<dyn SzLogging> {
-    // get_logging performs no native init, so a plain (non-singleton) environment is enough.
-    SzEnvironmentCore::new("sz-logging-test", "{}")
-        .and_then(|env| env.get_logging())
-        .expect("get_logging")
-}
-
 /// Silences the default output for the test and resets output, format and level on drop.
 struct Reset;
 
 impl Reset {
     fn quiet() -> Self {
-        logging()
-            .set_default_output(SzLogOutput::Null)
-            .expect("set Null");
+        SzLogging::set_default_output(SzLogOutput::Null).expect("set Null");
         Self
     }
 }
 
 impl Drop for Reset {
     fn drop(&mut self) {
-        let logging = logging();
-        let _ = logging.set_default_output(SzLogOutput::Stderr);
-        let _ = logging.set_default_format(SzLogFormat::Legacy);
-        let _ = logging.set_default_log_level(SzLogLevel::Error);
+        let _ = SzLogging::set_default_output(SzLogOutput::Stderr);
+        let _ = SzLogging::set_default_format(SzLogFormat::Legacy);
+        let _ = SzLogging::set_default_log_level(SzLogLevel::Error);
     }
 }
 
@@ -94,13 +84,11 @@ fn collect(rx: &mpsc::Receiver<String>) -> Vec<String> {
 #[serial]
 fn test_register_delivers_and_drop_frees_closure() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (tx, rx) = mpsc::channel();
-    let registration = logging
-        .register(SzLogLevel::Error, move |r| {
-            let _ = tx.send(r.to_entry());
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |r| {
+        let _ = tx.send(r.to_entry());
+    })
+    .unwrap();
 
     emit_error("register-drop-1");
     let entry = rx.recv_timeout(WAIT).expect("callback received the ERROR");
@@ -123,31 +111,28 @@ fn test_register_delivers_and_drop_frees_closure() {
 #[serial]
 fn test_formats_for_registered_callbacks() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let mut channels = Vec::new();
     let mut registrations = Vec::new();
     for &format in SzLogFormat::ALL {
         let (tx, rx) = mpsc::channel();
         let options = SzLogCallbackOptions::new(SzLogLevel::Error).format(format);
         registrations.push(
-            logging
-                .register_callback(
-                    options,
-                    Box::new(move |r| {
-                        let _ = tx.send(r.message().into_owned());
-                    }),
-                )
-                .unwrap(),
+            SzLogging::register_callback(
+                options,
+                Box::new(move |r| {
+                    let _ = tx.send(r.message().into_owned());
+                }),
+            )
+            .unwrap(),
         );
         channels.push((format, rx));
     }
     let (tx, default_rx) = mpsc::channel();
     registrations.push(
-        logging
-            .register(SzLogLevel::Error, move |r| {
-                let _ = tx.send(r.message().into_owned());
-            })
-            .unwrap(),
+        SzLogging::register(SzLogLevel::Error, move |r| {
+            let _ = tx.send(r.message().into_owned());
+        })
+        .unwrap(),
     );
     emit_error("formats");
     drop(registrations);
@@ -194,32 +179,30 @@ fn test_formats_for_registered_callbacks() {
 #[serial]
 fn test_level_filtering_and_effective_level() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Error
     );
 
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
-    let critical = logging
-        .register(SzLogLevel::Critical, move |_r| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })
-        .unwrap();
+    let critical = SzLogging::register(SzLogLevel::Critical, move |_r| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .unwrap();
     emit_error("filtered");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "ERROR is below CRITICAL");
 
-    let debug = logging.register(SzLogLevel::Debug, |_r| {}).unwrap();
+    let debug = SzLogging::register(SzLogLevel::Debug, |_r| {}).unwrap();
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Debug,
         "min over sinks"
     );
     drop(debug);
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Error
     );
     drop(critical);
@@ -229,14 +212,12 @@ fn test_level_filtering_and_effective_level() {
 #[serial]
 fn test_set_level_and_level() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     let (tx, rx) = mpsc::channel();
-    let registration = logging
-        .register(SzLogLevel::Critical, move |r| {
-            let _ = tx.send(r.level());
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Critical, move |r| {
+        let _ = tx.send(r.level());
+    })
+    .unwrap();
     assert_eq!(registration.level().unwrap(), SzLogLevel::Critical);
     emit_error("set-level-critical");
     assert!(collect_levels(&rx).is_empty(), "ERROR is below CRITICAL");
@@ -244,7 +225,7 @@ fn test_set_level_and_level() {
     registration.set_level(SzLogLevel::Trace).unwrap();
     assert_eq!(registration.level().unwrap(), SzLogLevel::Trace);
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Trace,
         "the effective level follows the callback"
     );
@@ -252,7 +233,7 @@ fn test_set_level_and_level() {
     assert_eq!(collect_levels(&rx), vec![SzLogLevel::Error]);
     drop(registration);
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Error
     );
 }
@@ -265,13 +246,15 @@ fn collect_levels(rx: &mpsc::Receiver<SzLogLevel>) -> Vec<SzLogLevel> {
 #[serial]
 fn test_default_getters_read_back_the_setters() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    assert_eq!(logging.get_default_output().unwrap(), SzLogOutput::Null);
+    assert_eq!(SzLogging::get_default_output().unwrap(), SzLogOutput::Null);
 
-    logging.set_default_log_level(SzLogLevel::Warn).unwrap();
-    assert_eq!(logging.get_default_log_level().unwrap(), SzLogLevel::Warn);
-    logging.set_default_format(SzLogFormat::Jsonl).unwrap();
-    assert_eq!(logging.get_default_format().unwrap(), SzLogFormat::Jsonl);
+    SzLogging::set_default_log_level(SzLogLevel::Warn).unwrap();
+    assert_eq!(
+        SzLogging::get_default_log_level().unwrap(),
+        SzLogLevel::Warn
+    );
+    SzLogging::set_default_format(SzLogFormat::Jsonl).unwrap();
+    assert_eq!(SzLogging::get_default_format().unwrap(), SzLogFormat::Jsonl);
 
     for output in [
         SzLogOutput::file(scratch_dir().join("getter.log")),
@@ -279,26 +262,25 @@ fn test_default_getters_read_back_the_setters() {
         SzLogOutput::Stdout,
         SzLogOutput::Null,
     ] {
-        logging.set_default_output(output.clone()).unwrap();
-        assert_eq!(logging.get_default_output().unwrap(), output);
+        SzLogging::set_default_output(output.clone()).unwrap();
+        assert_eq!(SzLogging::get_default_output().unwrap(), output);
     }
-    logging
-        .set_default_callback(SzLogLevel::Error.into(), Box::new(|_r| {}))
-        .unwrap();
-    assert_eq!(logging.get_default_output().unwrap(), SzLogOutput::Callback);
+    SzLogging::set_default_callback(SzLogLevel::Error.into(), Box::new(|_r| {})).unwrap();
+    assert_eq!(
+        SzLogging::get_default_output().unwrap(),
+        SzLogOutput::Callback
+    );
 }
 
 #[test]
 #[serial]
 fn test_record_timestamp_and_thread_id_are_set() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (tx, rx) = mpsc::channel();
-    let registration = logging
-        .register(SzLogLevel::Error, move |r| {
-            let _ = tx.send((r.timestamp(), r.timestamp_ns(), r.thread_id()));
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |r| {
+        let _ = tx.send((r.timestamp(), r.timestamp_ns(), r.thread_id()));
+    })
+    .unwrap();
     let before = SystemTime::now();
     emit_error("record-fields");
     let after = SystemTime::now();
@@ -323,18 +305,11 @@ fn test_record_timestamp_and_thread_id_are_set() {
 #[serial]
 fn test_default_output_argument_errors() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    let err = logging
-        .set_default_output(SzLogOutput::Callback)
-        .unwrap_err();
+    let err = SzLogging::set_default_output(SzLogOutput::Callback).unwrap_err();
     assert!(err.is_bad_input(), "Callback is get-only: {err}");
-    let err = logging
-        .set_default_output(SzLogOutput::file(""))
-        .unwrap_err();
+    let err = SzLogging::set_default_output(SzLogOutput::file("")).unwrap_err();
     assert!(err.is_bad_input(), "empty path: {err}");
-    let err = logging
-        .set_default_output(SzLogOutput::append_file(""))
-        .unwrap_err();
+    let err = SzLogging::set_default_output(SzLogOutput::append_file("")).unwrap_err();
     assert!(err.is_bad_input(), "empty append path: {err}");
 }
 
@@ -342,16 +317,13 @@ fn test_default_output_argument_errors() {
 #[serial]
 fn test_default_output_append_file_keeps_content() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     let path = scratch_dir().join("append.log");
     std::fs::write(&path, "PREEXISTING\n").unwrap();
 
-    logging
-        .set_default_output(SzLogOutput::append_file(&path))
-        .unwrap();
+    SzLogging::set_default_output(SzLogOutput::append_file(&path)).unwrap();
     emit_error("append-run");
-    logging.set_default_output(SzLogOutput::Null).unwrap(); // flush + close
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap(); // flush + close
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.starts_with("PREEXISTING\n"),
@@ -364,17 +336,13 @@ fn test_default_output_append_file_keeps_content() {
 #[serial]
 fn test_default_output_unopenable_file_is_bad_input() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (tx, rx) = mpsc::channel();
-    let registration = logging
-        .register(SzLogLevel::Error, move |r| {
-            let _ = tx.send(r.message().into_owned());
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |r| {
+        let _ = tx.send(r.message().into_owned());
+    })
+    .unwrap();
     let path = unopenable_path("rejected");
-    let err = logging
-        .set_default_output(SzLogOutput::file(&path))
-        .unwrap_err();
+    let err = SzLogging::set_default_output(SzLogOutput::file(&path)).unwrap_err();
     drop(registration);
     assert!(err.is_bad_input(), "{err:?}");
     assert!(
@@ -390,7 +358,7 @@ fn test_default_output_unopenable_file_is_bad_input() {
         "native logs the failed open at ERROR"
     );
     assert_eq!(
-        logging.get_default_output().unwrap(),
+        SzLogging::get_default_output().unwrap(),
         SzLogOutput::Null,
         "the previous output is kept"
     );
@@ -400,7 +368,6 @@ fn test_default_output_unopenable_file_is_bad_input() {
 #[serial]
 fn test_default_output_file_creates_missing_parent_directories() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -408,10 +375,8 @@ fn test_default_output_file_creates_missing_parent_directories() {
     // A Debug-formatted Instant contains ':' (illegal in a Windows path); use plain digits.
     let dir = scratch_dir().join(format!("missing-{nanos}"));
     let path = dir.join("nested").join("sz.log");
-    logging
-        .set_default_output(SzLogOutput::file(&path))
-        .unwrap();
-    logging.set_default_output(SzLogOutput::Null).unwrap();
+    SzLogging::set_default_output(SzLogOutput::file(&path)).unwrap();
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
     assert!(
         path.is_file(),
         "created like native does: {}",
@@ -424,17 +389,14 @@ fn test_default_output_file_creates_missing_parent_directories() {
 #[serial]
 fn test_default_output_file_truncates_and_keeps_previous_on_failure() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     let path = scratch_dir().join("truncate.log");
     std::fs::write(&path, "PREEXISTING\n").unwrap();
 
-    logging
-        .set_default_output(SzLogOutput::file(&path))
-        .unwrap();
+    SzLogging::set_default_output(SzLogOutput::file(&path)).unwrap();
     // The failed open is logged to the previous output, which is still this file.
     emit_error("truncate-run");
-    logging.set_default_output(SzLogOutput::Null).unwrap(); // flush + close
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap(); // flush + close
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("PREEXISTING"), "FILE truncates: {text}");
     assert!(text.contains("truncate-run"), "{text}");
@@ -444,16 +406,13 @@ fn test_default_output_file_truncates_and_keeps_previous_on_failure() {
 #[serial]
 fn test_default_output_jsonl_file() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let path = scratch_dir().join("default.jsonl");
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     // The output keeps the current format, so the order does not matter.
-    logging.set_default_format(SzLogFormat::Jsonl).unwrap();
-    logging
-        .set_default_output(SzLogOutput::file(&path))
-        .unwrap();
+    SzLogging::set_default_format(SzLogFormat::Jsonl).unwrap();
+    SzLogging::set_default_output(SzLogOutput::file(&path)).unwrap();
     emit_error("jsonl-file");
-    logging.set_default_output(SzLogOutput::Null).unwrap();
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
 
     let text = std::fs::read_to_string(&path).unwrap();
     let line = text
@@ -475,19 +434,17 @@ fn test_default_output_jsonl_file() {
 #[serial]
 fn test_default_callback_with_format() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let freed = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let flag = DropFlag(Arc::clone(&freed));
-    logging
-        .set_default_callback(
-            SzLogCallbackOptions::new(SzLogLevel::Error).format(SzLogFormat::Bare),
-            Box::new(move |r| {
-                let _keep = &flag;
-                let _ = tx.send(r.message().into_owned());
-            }),
-        )
-        .unwrap();
+    SzLogging::set_default_callback(
+        SzLogCallbackOptions::new(SzLogLevel::Error).format(SzLogFormat::Bare),
+        Box::new(move |r| {
+            let _keep = &flag;
+            let _ = tx.send(r.message().into_owned());
+        }),
+    )
+    .unwrap();
     emit_error("default-callback");
     let message = rx.recv_timeout(WAIT).unwrap();
     assert!(
@@ -495,7 +452,7 @@ fn test_default_callback_with_format() {
         "BARE: {message}"
     );
 
-    logging.set_default_output(SzLogOutput::Null).unwrap();
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
     emit_error("default-callback-replaced");
     assert!(
         collect(&rx).is_empty(),
@@ -509,7 +466,6 @@ fn test_default_callback_with_format() {
 #[serial]
 fn test_drop_inside_own_callback_frees_after_the_call() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let freed = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
     let freed_during_call = Arc::new(AtomicBool::new(true));
@@ -520,15 +476,14 @@ fn test_drop_inside_own_callback_frees_after_the_call() {
     let own = Arc::clone(&slot);
     let observed = Arc::clone(&freed_during_call);
     let seen = Arc::clone(&freed);
-    let registration = logging
-        .register(SzLogLevel::Error, move |_r| {
-            let _keep = &flag;
-            counter.fetch_add(1, Ordering::SeqCst);
-            drop(own.lock().unwrap().take());
-            // The closure is still running, so native must not have released it yet.
-            observed.store(seen.load(Ordering::SeqCst), Ordering::SeqCst);
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |_r| {
+        let _keep = &flag;
+        counter.fetch_add(1, Ordering::SeqCst);
+        drop(own.lock().unwrap().take());
+        // The closure is still running, so native must not have released it yet.
+        observed.store(seen.load(Ordering::SeqCst), Ordering::SeqCst);
+    })
+    .unwrap();
     *slot.lock().unwrap() = Some(registration);
 
     emit_error("self-drop-1");
@@ -548,23 +503,20 @@ fn test_drop_inside_own_callback_frees_after_the_call() {
 #[serial]
 fn test_drop_other_registration_inside_callback() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let b_calls = Arc::new(AtomicUsize::new(0));
     let b_slot: Arc<Mutex<Option<SzLogRegistration>>> = Arc::new(Mutex::new(None));
 
     let counter = Arc::clone(&b_calls);
-    let b = logging
-        .register(SzLogLevel::Error, move |_r| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })
-        .unwrap();
+    let b = SzLogging::register(SzLogLevel::Error, move |_r| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .unwrap();
     *b_slot.lock().unwrap() = Some(b);
     let other = Arc::clone(&b_slot);
-    let a = logging
-        .register(SzLogLevel::Error, move |_r| {
-            drop(other.lock().unwrap().take())
-        })
-        .unwrap();
+    let a = SzLogging::register(SzLogLevel::Error, move |_r| {
+        drop(other.lock().unwrap().take())
+    })
+    .unwrap();
 
     emit_error("cross-drop-1"); // B may run before A in this delivery
     let after_first = b_calls.load(Ordering::SeqCst);
@@ -582,39 +534,36 @@ fn test_drop_other_registration_inside_callback() {
 #[serial]
 fn test_sink_changes_inside_callback_are_allowed() {
     let _reset = Reset::quiet();
-    let logging: Arc<dyn SzLogging> = Arc::from(logging());
     let results = Arc::new(Mutex::new(Vec::new()));
-    let inner = Arc::clone(&logging);
     let sink = Arc::clone(&results);
-    let registration = logging
-        .register(SzLogLevel::Error, move |_r| {
-            let mut out = sink.lock().unwrap();
-            out.push((
-                "register",
-                inner.register(SzLogLevel::Info, |_r| {}).map(drop),
-            ));
-            out.push((
-                "set_default_output",
-                inner.set_default_output(SzLogOutput::Null),
-            ));
-            out.push((
-                "set_default_format",
-                inner.set_default_format(SzLogFormat::Bare),
-            ));
-            out.push((
-                "set_default_callback",
-                inner.set_default_callback(SzLogLevel::Info.into(), Box::new(|_r| {})),
-            ));
-            out.push((
-                "set_default_log_level",
-                inner.set_default_log_level(SzLogLevel::Error),
-            ));
-            out.push((
-                "get_effective_log_level",
-                inner.get_effective_log_level().map(drop),
-            ));
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |_r| {
+        let mut out = sink.lock().unwrap();
+        out.push((
+            "register",
+            SzLogging::register(SzLogLevel::Info, |_r| {}).map(drop),
+        ));
+        out.push((
+            "set_default_output",
+            SzLogging::set_default_output(SzLogOutput::Null),
+        ));
+        out.push((
+            "set_default_format",
+            SzLogging::set_default_format(SzLogFormat::Bare),
+        ));
+        out.push((
+            "set_default_callback",
+            SzLogging::set_default_callback(SzLogLevel::Info.into(), Box::new(|_r| {})),
+        ));
+        out.push((
+            "set_default_log_level",
+            SzLogging::set_default_log_level(SzLogLevel::Error),
+        ));
+        out.push((
+            "get_effective_log_level",
+            SzLogging::get_effective_log_level().map(drop),
+        ));
+    })
+    .unwrap();
     emit_error("inside");
     drop(registration);
 
@@ -627,7 +576,7 @@ fn test_sink_changes_inside_callback_are_allowed() {
         );
     }
     assert_eq!(
-        logging.get_default_output().unwrap(),
+        SzLogging::get_default_output().unwrap(),
         SzLogOutput::Callback,
         "the default callback set inside the callback took effect"
     );
@@ -637,7 +586,6 @@ fn test_sink_changes_inside_callback_are_allowed() {
 #[serial]
 fn test_panics_in_callback_and_drop_do_not_cross_ffi() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let calls = Arc::new(AtomicUsize::new(0));
 
     struct PanicOnDrop;
@@ -648,13 +596,12 @@ fn test_panics_in_callback_and_drop_do_not_cross_ffi() {
     }
     let guard = PanicOnDrop;
     let counter = Arc::clone(&calls);
-    let registration = logging
-        .register(SzLogLevel::Error, move |_r| {
-            let _keep = &guard;
-            counter.fetch_add(1, Ordering::SeqCst);
-            panic!("callback panic (expected by this test)");
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |_r| {
+        let _keep = &guard;
+        counter.fetch_add(1, Ordering::SeqCst);
+        panic!("callback panic (expected by this test)");
+    })
+    .unwrap();
 
     emit_error("panic-1");
     emit_error("panic-2");
@@ -672,28 +619,26 @@ fn test_panics_in_callback_and_drop_do_not_cross_ffi() {
 #[serial]
 fn test_thread_local_registration_lowers_level_and_frees_closure() {
     let _reset = Reset::quiet();
-    let logging = logging();
-    logging.set_default_log_level(SzLogLevel::Error).unwrap();
+    SzLogging::set_default_log_level(SzLogLevel::Error).unwrap();
     let freed = Arc::new(AtomicBool::new(false));
     let flag = DropFlag(Arc::clone(&freed));
-    let registration = logging
-        .register_thread_local_callback(
-            SzLogLevel::Trace.into(),
-            Box::new(move |_r| {
-                let _keep = &flag;
-            }),
-        )
-        .unwrap();
+    let registration = SzLogging::register_thread_local_callback(
+        SzLogLevel::Trace.into(),
+        Box::new(move |_r| {
+            let _keep = &flag;
+        }),
+    )
+    .unwrap();
     assert_eq!(registration.level().unwrap(), SzLogLevel::Trace);
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Trace,
         "a thread-local registration lowers the effective level process-wide"
     );
     drop(registration);
     assert!(freed.load(Ordering::SeqCst), "freed when drop returned");
     assert_eq!(
-        logging.get_effective_log_level().unwrap(),
+        SzLogging::get_effective_log_level().unwrap(),
         SzLogLevel::Error
     );
 }
@@ -702,13 +647,11 @@ fn test_thread_local_registration_lowers_level_and_frees_closure() {
 #[serial]
 fn test_set_default_closure() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (tx, rx) = mpsc::channel();
-    logging
-        .set_default(SzLogLevel::Error, move |r| {
-            let _ = tx.send((r.level(), r.message().into_owned()));
-        })
-        .unwrap();
+    SzLogging::set_default(SzLogLevel::Error, move |r| {
+        let _ = tx.send((r.level(), r.message().into_owned()));
+    })
+    .unwrap();
     emit_error("set-default-closure");
     let (level, message) = rx.recv_timeout(WAIT).expect("default closure called");
     assert_eq!(level, SzLogLevel::Error);
@@ -716,7 +659,7 @@ fn test_set_default_closure() {
         message.starts_with("Failed to create file log sink"),
         "BARE by default: {message}"
     );
-    logging.set_default_output(SzLogOutput::Null).unwrap();
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
     emit_error("set-default-closure-replaced");
     assert!(rx.try_iter().next().is_none(), "replaced");
 }
@@ -725,13 +668,11 @@ fn test_set_default_closure() {
 #[serial]
 fn test_thread_local_scope() {
     let _reset = Reset::quiet();
-    let logging: Arc<dyn SzLogging> = Arc::from(logging());
     let (tx, rx) = mpsc::channel();
-    let registration = logging
-        .register_thread_local(SzLogLevel::Error, move |r| {
-            let _ = tx.send(r.message().into_owned());
-        })
-        .unwrap();
+    let registration = SzLogging::register_thread_local(SzLogLevel::Error, move |r| {
+        let _ = tx.send(r.message().into_owned());
+    })
+    .unwrap();
     emit_error("tl-mine");
     thread::spawn(move || emit_error("tl-other"))
         .join()
@@ -752,8 +693,7 @@ fn test_thread_local_scope() {
 #[serial]
 fn test_capture_thread_logs() {
     let _reset = Reset::quiet();
-    let logging: Arc<dyn SzLogging> = Arc::from(logging());
-    let capture = logging.capture_thread_logs(SzLogLevel::Error).unwrap();
+    let capture = SzLogging::capture_thread_logs(SzLogLevel::Error).unwrap();
     emit_error("capture-mine");
     thread::spawn(move || emit_error("capture-other"))
         .join()
@@ -773,18 +713,16 @@ fn test_capture_thread_logs() {
 #[serial]
 fn test_drop_from_another_thread_while_delivering() {
     let _reset = Reset::quiet();
-    let logging: Arc<dyn SzLogging> = Arc::from(logging());
     let freed = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
     let flag = DropFlag(Arc::clone(&freed));
     let counter = Arc::clone(&calls);
-    let registration = logging
-        .register(SzLogLevel::Error, move |_r| {
-            let _keep = &flag;
-            counter.fetch_add(1, Ordering::SeqCst);
-            thread::sleep(Duration::from_micros(200));
-        })
-        .unwrap();
+    let registration = SzLogging::register(SzLogLevel::Error, move |_r| {
+        let _keep = &flag;
+        counter.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_micros(200));
+    })
+    .unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
     let emitters: Vec<_> = (0..8)
@@ -820,14 +758,12 @@ fn test_drop_from_another_thread_while_delivering() {
 #[serial]
 fn test_record_timestamp_is_utc_now_and_matches_jsonl() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (tx, rx) = mpsc::channel();
     let options = SzLogCallbackOptions::new(SzLogLevel::Error).format(SzLogFormat::Jsonl);
-    let registration = logging
-        .register(options, move |r| {
-            let _ = tx.send((r.timestamp(), r.thread_id(), r.message().into_owned()));
-        })
-        .unwrap();
+    let registration = SzLogging::register(options, move |r| {
+        let _ = tx.send((r.timestamp(), r.thread_id(), r.message().into_owned()));
+    })
+    .unwrap();
     let before = SystemTime::now();
     emit_error("record-time");
     let (timestamp, thread_id, message) = rx.recv_timeout(WAIT).unwrap();
@@ -851,10 +787,9 @@ fn test_record_timestamp_is_utc_now_and_matches_jsonl() {
 #[serial]
 fn test_engine_messages_across_init_and_destroy() -> SzResult<()> {
     let _reset = Reset::quiet();
-    let logging = logging();
     let entries = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&entries);
-    let registration = logging.register(SzLogLevel::Trace, move |r| {
+    let registration = SzLogging::register(SzLogLevel::Trace, move |r| {
         sink.lock().unwrap().push(r.to_entry());
     })?;
 
@@ -889,10 +824,9 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     const THREADS: usize = 4;
     const RECORDS: usize = 25;
     let _reset = Reset::quiet();
-    let logging = logging();
     let entries = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&entries);
-    let registration = logging.register(SzLogLevel::Trace, move |r| {
+    let registration = SzLogging::register(SzLogLevel::Trace, move |r| {
         sink.lock().unwrap().push(r.to_entry());
     })?;
 
@@ -938,7 +872,6 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
 #[serial]
 fn test_default_callback_replaced_by_default_callback() {
     let _reset = Reset::quiet();
-    let logging = logging();
     let (first_freed, second_freed) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -947,24 +880,22 @@ fn test_default_callback_replaced_by_default_callback() {
     let (tx2, rx2) = mpsc::channel();
     let flag1 = DropFlag(Arc::clone(&first_freed));
     let flag2 = DropFlag(Arc::clone(&second_freed));
-    logging
-        .set_default_callback(
-            SzLogLevel::Error.into(),
-            Box::new(move |r| {
-                let _keep = &flag1;
-                let _ = tx1.send(r.message().into_owned());
-            }),
-        )
-        .unwrap();
-    logging
-        .set_default_callback(
-            SzLogLevel::Error.into(),
-            Box::new(move |r| {
-                let _keep = &flag2;
-                let _ = tx2.send(r.message().into_owned());
-            }),
-        )
-        .unwrap();
+    SzLogging::set_default_callback(
+        SzLogLevel::Error.into(),
+        Box::new(move |r| {
+            let _keep = &flag1;
+            let _ = tx1.send(r.message().into_owned());
+        }),
+    )
+    .unwrap();
+    SzLogging::set_default_callback(
+        SzLogLevel::Error.into(),
+        Box::new(move |r| {
+            let _keep = &flag2;
+            let _ = tx2.send(r.message().into_owned());
+        }),
+    )
+    .unwrap();
     emit_error("default-callback-twice");
     assert!(
         rx2.recv_timeout(WAIT).is_ok(),
@@ -988,10 +919,9 @@ fn test_default_callback_replaced_by_default_callback() {
 #[serial]
 fn test_destroy_flushes_the_default_file_output() -> SzResult<()> {
     let _reset = Reset::quiet();
-    let logging = logging();
     let path = scratch_dir().join("destroy-flush.log");
-    logging.set_default_log_level(SzLogLevel::Error)?;
-    logging.set_default_output(SzLogOutput::file(&path))?;
+    SzLogging::set_default_log_level(SzLogLevel::Error)?;
+    SzLogging::set_default_output(SzLogOutput::file(&path))?;
     let env = ExampleEnvironment::initialize("sz-rust-sdk-logging-flush-test")?;
     emit_error("destroy-flush-marker");
     ExampleEnvironment::cleanup(env)?;

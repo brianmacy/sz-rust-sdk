@@ -174,7 +174,8 @@ fn main() -> SzResult<()> {
 
 One process holds one `SzEnvironmentCore` and any number of sessions, one per repository, each
 with its own ER config. The environment keeps only process-level parts (`get_product`,
-`get_logging`, `create_config`); everything that touches a repository lives on the session.
+`create_config`); everything that touches a repository lives on the session. Logging is not part
+of the environment at all: see [Logging](#logging).
 
 - **Ownership.** The session owns what is derived from it, and nothing derived keeps it alive:
   engines, config managers and diagnostics hold only the session handle. Dropping the session
@@ -496,18 +497,21 @@ fn log_error(err: &(dyn std::error::Error + 'static)) {
 
 ## Logging
 
-`env.get_logging()?` returns an `SzLogging` over Senzing's native logger (libSzLogging). All
-logging state is native and process-global: each registration is one native registration, and
-the returned `SzLogRegistration` unregisters when dropped.
+`SzLogging` is a static interface over Senzing's native logger (libSzLogging): there is no
+logging object to create, keep alive or destroy. All logging state is native and process-global,
+independent of any environment, so configure it before, during or after an environment's life and
+the environment uses whatever is configured. Each registration is one native registration, and the
+returned `SzLogRegistration` unregisters when dropped; it has no ordering requirement against the
+environment.
 
 ```rust
 use sz_rust_sdk::prelude::*;
 
-let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::get_instance(..)
-let logging = env.get_logging()?;
-let registration = logging.register(SzLogLevel::Info, |record| {
+// Before any environment exists, to capture its initialization messages.
+let registration = SzLogging::register(SzLogLevel::Info, |record| {
     println!("[{}] {} {}", record.level(), record.module(), record); // Bare: message text only
 })?;
+let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::get_instance(..)
 let session = ExampleEnvironment::open_session(&env, "my-repo")?; // the open is logged
 let engine = session.get_engine()?;
 // ... work ... (record.session() names the session a record came from)
@@ -515,9 +519,9 @@ drop(engine);
 env.destroy()?;                       // closes the session
 drop(registration);
 
-logging.set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
-logging.set_default_format(SzLogFormat::Jsonl)?;
-logging.set_default_log_level(SzLogLevel::Warn)?;
+SzLogging::set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
+SzLogging::set_default_format(SzLogFormat::Jsonl)?;
+SzLogging::set_default_log_level(SzLogLevel::Warn)?;
 ```
 
 **Any call, any time, any thread.** Every `SzLogging` call (registering, unregistering, changing
@@ -528,16 +532,16 @@ thread, including while other threads log and from inside a callback.
 
 | Goal | Call |
 |---|---|
-| Silence Senzing | `logging.set_default_output(SzLogOutput::Null)?` |
-| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?`, or `registration.set_level(SzLogLevel::Trace)?` for one callback |
+| Silence Senzing | `SzLogging::set_default_output(SzLogOutput::Null)?` |
+| Verbose for debugging | `SzLogging::set_default_log_level(SzLogLevel::Trace)?`, or `registration.set_level(SzLogLevel::Trace)?` for one callback |
 | JSONL to a file | `set_default_output(SzLogOutput::file(path))?` and `set_default_format(SzLogFormat::Jsonl)?` (either order) |
 | Keep earlier lines | `set_default_output(SzLogOutput::append_file(path))?` |
-| Logs of one request | `let capture = logging.capture_thread_logs(SzLogLevel::Debug)?; ...; capture.finish()` |
+| Logs of one request | `let capture = SzLogging::capture_thread_logs(SzLogLevel::Debug)?; ...; capture.finish()` |
 | Route by repository | `record.session()` (JSONL lines carry `"session"`) |
-| Forward to the `log` crate | feature `log`: `let fwd = logging.forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
+| Forward to the `log` crate | feature `log`: `let fwd = SzLogging::forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
 | Callbacks as the only sink | `set_default_output(SzLogOutput::Null)?`, then `register(..)` / `forward_to_log(..)` |
 
-**Registrations:** bind them to a name — `let _ = logging.register(..)` drops (unregisters) it
+**Registrations:** bind them to a name — `let _ = SzLogging::register(..)` drops (unregisters) it
 immediately. `SzLogCallbackOptions::new(level)` (and a bare `SzLogLevel`) uses the `Bare` format:
 the record carries level and module, so the message has no prefix. `set_default(level, closure)`
 makes a closure the default output. `get_default_output` / `get_default_format` /

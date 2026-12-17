@@ -211,8 +211,8 @@ impl SzEnvironmentCore {
     /// Creates a plain, non-singleton environment value WITHOUT initializing the native
     /// environment.
     ///
-    /// Only [`get_logging`](SzEnvironment::get_logging), [`get_product`](SzEnvironment::get_product)
-    /// and the config constructors are useful on it; its session builder refuses to open sessions
+    /// Only [`get_product`](SzEnvironment::get_product) and the config constructors are useful on
+    /// it; its session builder refuses to open sessions
     /// (its [`destroy`](Self::destroy) never touches the native environment, so it could not close
     /// them). Use [`get_instance`](Self::get_instance) or [`builder`](Self::builder) for a working
     /// one.
@@ -417,11 +417,6 @@ impl SzEnvironment for SzEnvironmentCore {
         self.is_destroyed.load(Ordering::Acquire)
     }
 
-    fn get_logging(&self) -> SzResult<Box<dyn crate::traits::SzLogging>> {
-        // No destroyed check: logging is process-global native state that needs no native init.
-        Ok(Box::new(crate::core::logging::SzLoggingCore))
-    }
-
     fn get_product(&self) -> SzResult<Box<dyn SzProduct>> {
         self.ensure_not_destroyed()?;
         Ok(Box::new(super::product::SzProductCore))
@@ -453,26 +448,5 @@ impl SzEnvironment for SzEnvironmentCore {
 impl Drop for SzEnvironmentCore {
     fn drop(&mut self) {
         self.is_destroyed.store(true, Ordering::Release);
-    }
-}
-
-#[cfg(test)]
-mod logging_tests {
-    use super::*;
-
-    #[test]
-    fn test_get_logging_needs_no_native_init() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}").unwrap();
-        assert!(env.get_logging().is_ok());
-        assert!(!env.owns_native, "get_logging must not init");
-    }
-
-    #[test]
-    fn test_get_logging_on_destroyed_environment() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}").unwrap();
-        env.is_destroyed.store(true, Ordering::Relaxed);
-        // Unlike the component getters: logging works after destroy.
-        assert!(env.get_product().is_err(), "component getters refuse");
-        assert!(env.get_logging().is_ok(), "get_logging works after destroy");
     }
 }
