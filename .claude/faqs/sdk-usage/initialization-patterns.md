@@ -2,8 +2,9 @@
 
 One process holds one `SzEnvironmentCore` (the runtime: support/config paths, plugins, license,
 logging) and one `SzSessionCore` per repository. Engines, config managers and diagnostics come
-from the session; the environment keeps only `get_product`, `get_logging`, `create_config` and
-`create_config_from_definition`.
+from the session; the environment keeps only `get_product`, `create_config` and
+`create_config_from_definition`. Logging is not on the environment: `SzLogging` is a static
+interface (`SzLogging::register(..)`), usable before, during and after any environment.
 
 ### ExampleEnvironment (for examples and tests)
 

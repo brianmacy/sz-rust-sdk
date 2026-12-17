@@ -424,7 +424,7 @@ impl SzLogOutput {
 /// Registration parameters: the callback's minimum level and the format native applies to
 /// [`SzLogRecord::message`].
 ///
-/// [`SzLogLevel`] converts into it, so `logging.register(SzLogLevel::Info, ..)` works. The default
+/// [`SzLogLevel`] converts into it, so `SzLogging::register(SzLogLevel::Info, ..)` works. The default
 /// format is [`SzLogFormat::Bare`]: the record already carries the level and module, so the
 /// message needs no prefix (Legacy would stamp them a second time when the record is forwarded).
 /// Use [`format`](Self::format) to pick another.
@@ -481,10 +481,10 @@ impl From<SzLogLevel> for SzLogCallbackOptions {
 /// ```compile_fail,E0521
 /// use sz_rust_sdk::prelude::*;
 /// use std::sync::{Arc, Mutex};
-/// fn escape(logging: &dyn SzLogging) {
+/// fn escape() {
 ///     let keep: Arc<Mutex<Vec<SzLogRecord<'static>>>> = Default::default();
 ///     let k = Arc::clone(&keep);
-///     let _r = logging.register(SzLogLevel::Info, move |r| k.lock().unwrap().push(*r));
+///     let _r = SzLogging::register(SzLogLevel::Info, move |r| k.lock().unwrap().push(*r));
 /// }
 /// ```
 #[derive(Clone, Copy)]

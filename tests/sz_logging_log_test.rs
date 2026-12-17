@@ -1,4 +1,4 @@
-//! `SzLoggingExt::forward_to_log` (cargo feature `log`) against the real native libSzLogging, with a
+//! `SzLogging::forward_to_log` (cargo feature `log`) against the real native libSzLogging, with a
 //! real `log::Log` implementation that collects what it receives (no mocks).
 //!
 //! Its own test binary: `log::set_logger` can be called once per process. Run with

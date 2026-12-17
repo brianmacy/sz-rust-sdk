@@ -527,7 +527,7 @@ impl SzLogging {
     /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
     /// [`Bare`](SzLogFormat::Bare)).
     ///
-    /// Bind the registration to a name: `let _ = logging.register(..)` drops it, and so unregisters
+    /// Bind the registration to a name: `let _ = SzLogging::register(..)` drops it, and so unregisters
     /// the callback, immediately.
     ///
     /// # Examples
