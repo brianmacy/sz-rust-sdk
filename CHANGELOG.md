@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `code-snippets` and `tools/generate-error-mappings` lockfiles: `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
+  The main `Cargo.lock` was already on 1.0.157.
+
 ### Changed (breaking)
 
 - **Logging is independent of the environment.** `SzLogging` is now a static interface (`pub enum SzLogging {}` with associated functions) instead of a trait reached through `SzEnvironment::get_logging()`: logging is process-global native state with one implementation (libSzLogging), so there is no logging object to create or keep alive, and no environment is needed to configure it. The environment uses whatever logging is configured. Removed with no shim: `SzEnvironment::get_logging`, the `SzLogging` and `SzLoggingExt` traits; the closure forms (`register`, `register_thread_local`, `capture_thread_logs`, `set_default`, `forward_to_log`) are associated functions beside the `*_callback` ones. The Senzing 4.5.0 usage rule is unchanged: change registrations, the default callback, output or format only before the first initialization of any subsystem (engine, diagnostic, config manager or product) or after `destroy()`. Migration: `env.get_logging()?.set_default_log_level(level)?` becomes `SzLogging::set_default_log_level(level)?`, and `logging.register(..)` becomes `SzLogging::register(..)`.
