@@ -1,12 +1,20 @@
 //! [`SzLogging`]'s associated functions over the Senzing 4.5.0 libSzLogging API.
 //!
 //! Every function is at most one native call per native concept. There is no Rust-side registry,
-//! dispatch, cache or formatting: each registration passes its own [`CallbackSlot`] to native as
+//! dispatch, cache or formatting: each registration passes its own [`CallbackShell`] to native as
 //! `user_data`, with [`on_log`] as the entry point.
 //!
-//! The only Rust-side state is a per-thread callback depth ([`inside_callback`]), the minimum needed
-//! for soundness on 4.5.0: native neither drains nor tolerates sink changes made from inside a
-//! callback, so the SDK must know when a drop or a sink change happens there.
+//! The Rust-side state is the minimum needed for soundness on 4.5.0:
+//!
+//! - one [`CallbackShell`] per registration or default callback, **never freed** (see its docs):
+//!   4.5.0 can call a callback after it was unregistered (it ignores unregister once static
+//!   destruction has started, and never waits for invocations running on other threads);
+//! - one process-wide lock ([`SINK_LOCK`]) serializing the SDK's sink-touching native calls: 4.5.0
+//!   locks only `addSink`/`removeSink`, while `setLogLevel`, `setDefaultCallback`,
+//!   `setDefaultFormatter` and `setDefaultOutput` change the sink list unlocked;
+//! - a per-thread callback depth ([`inside_callback`]): native neither drains nor tolerates sink
+//!   changes made from inside a callback, so the SDK must know when a drop or a sink change
+//!   happens there.
 //!
 //! Functionality that needs Senzing >= 4.5.1 / 4.6.0 is stubbed; every stub is marked
 //! `SZ-FUTURE(<C function>)`.
@@ -22,38 +30,172 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// What native holds as one registration's `user_data`: the closure and whether it may still be
-/// called. `active` is cleared when the registration is dropped inside a callback, where the native
-/// registration has to stay in place (see [`unregister`]).
-pub(crate) struct CallbackSlot {
-    active: AtomicBool,
-    callback: SzLogCallback,
+/// The `ACTIVE` bit of [`CallbackShell::state`]; the other bits count in-flight invocations.
+const ACTIVE: usize = 1 << (usize::BITS - 1);
+
+/// What native holds as one callback's `user_data`. **Leaked on purpose, never freed** (two words
+/// per registration or default callback), so the pointer native holds stays valid for the rest of
+/// the process, whatever native does with it.
+///
+/// The closure is owned separately and dropped as soon as the shell is deactivated and no
+/// invocation is running it, so its captures (a channel `Sender`, ...) still go away promptly.
+///
+/// # Exactly-once drop
+///
+/// `state` is one word: the [`ACTIVE`] bit plus the number of in-flight invocations. Every change
+/// is an atomic read-modify-write on that one word, so all changes are totally ordered.
+///
+/// - **Invocation** ([`invoke`](Self::invoke)): `fetch_add(1)`; run the closure only if the
+///   returned value had `ACTIVE`; then `fetch_sub(1)`, and if that returned exactly `1` (no
+///   `ACTIVE`, last in flight) take and drop the closure.
+/// - **Deactivation** ([`deactivate`](Self::deactivate)): `fetch_and(!ACTIVE)`, and if that
+///   returned exactly `ACTIVE` (active, nothing in flight) take and drop the closure.
+///
+/// *At most once:* the take is `callback.swap(null)`; only one swap can return the pointer.
+///
+/// *Never while running, never touched after the drop:* a take happens only right after a
+/// modification that left `state == 0`. A running invocation holds a count from an increment that
+/// saw `ACTIVE` until its decrement, so `state != 0` throughout. In the total order the `0`-making
+/// change is therefore either before that increment (impossible: `ACTIVE` is never set again once
+/// cleared, so the increment could not have seen it) or after the decrement, when the invocation
+/// is done. Its `SeqCst` decrement happens-before the `0`-making change, which is sequenced before
+/// the take, so the drop happens-after the invocation's last use of the closure.
+///
+/// *Eventually:* once deactivated, every later increment sees no `ACTIVE` and is matched by a
+/// decrement, so the modification that brings the count to `0` (the deactivation itself, if idle)
+/// takes the closure.
+///
+/// (Two separate atomics, `active` + `in_flight`, are not enough: a finishing invocation can
+/// decrement to `0`, a new one increment and see `active`, deactivation then see one in flight,
+/// and the finishing invocation see `!active` and drop the closure the new one is running.)
+pub(crate) struct CallbackShell {
+    state: AtomicUsize,
+    callback: AtomicPtr<SzLogCallback>,
 }
 
-impl std::fmt::Debug for CallbackSlot {
+impl std::fmt::Debug for CallbackShell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallbackSlot")
-            .field("active", &self.active)
+        let state = self.state.load(Ordering::SeqCst);
+        f.debug_struct("CallbackShell")
+            .field("active", &(state & ACTIVE != 0))
+            .field("in_flight", &(state & !ACTIVE))
             .finish_non_exhaustive()
     }
 }
 
-impl CallbackSlot {
-    fn new_raw(callback: SzLogCallback) -> NonNull<Self> {
-        let slot = Box::new(Self {
-            active: AtomicBool::new(true),
-            callback,
-        });
-        NonNull::from(Box::leak(slot))
+impl CallbackShell {
+    /// A new, active shell owning `callback`, leaked for the rest of the process.
+    fn new(callback: SzLogCallback) -> &'static Self {
+        Box::leak(Box::new(Self {
+            state: AtomicUsize::new(ACTIVE),
+            callback: AtomicPtr::new(Box::into_raw(Box::new(callback))),
+        }))
     }
+
+    /// The pointer native receives as `user_data`.
+    fn user_data(&'static self) -> *mut c_void {
+        ptr::from_ref(self).cast_mut().cast()
+    }
+
+    /// Runs the closure on `record` if the shell is active, then drops the closure if this was the
+    /// last invocation of a deactivated shell. See the type docs for the protocol.
+    fn invoke(&self, record: &SzLogRecord<'_>) {
+        if self.state.fetch_add(1, Ordering::SeqCst) & ACTIVE != 0 {
+            let callback = self.callback.load(Ordering::SeqCst);
+            // SAFETY: non-null and live: it is taken only once `state` reached 0, and this
+            // invocation holds a count acquired while ACTIVE was set (type docs).
+            if let Some(callback) = unsafe { callback.as_ref() } {
+                // AssertUnwindSafe: the closure is user-owned and only called through `&dyn Fn`;
+                // state it left half-updated by a panic is its own (mutexes poison), as with
+                // `std::thread::spawn`.
+                if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(record))) {
+                    discard_panic(payload);
+                }
+            }
+        }
+        if self.state.fetch_sub(1, Ordering::SeqCst) == 1 {
+            drop_callback(self.take());
+        }
+    }
+
+    /// Clears `ACTIVE`: the closure is not called again. Returns the closure when nothing is
+    /// running it (the caller drops it); otherwise the last running invocation drops it.
+    fn deactivate(&self) -> Option<Box<SzLogCallback>> {
+        if self.state.fetch_and(!ACTIVE, Ordering::SeqCst) == ACTIVE {
+            self.take()
+        } else {
+            None
+        }
+    }
+
+    /// Takes the closure; `None` if it was already taken.
+    fn take(&self) -> Option<Box<SzLogCallback>> {
+        let callback = self.callback.swap(ptr::null_mut(), Ordering::SeqCst);
+        // SAFETY: a non-null pointer came from Box::into_raw in `new`, and the swap hands it out
+        // exactly once.
+        NonNull::new(callback).map(|p| unsafe { Box::from_raw(p.as_ptr()) })
+    }
+}
+
+/// Drops a taken closure; a panic in its `Drop` is caught and discarded.
+fn drop_callback(callback: Option<Box<SzLogCallback>>) {
+    if let Some(callback) = callback
+        && let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(callback)))
+    {
+        discard_panic(payload);
+    }
+}
+
+/// Serializes every SDK call that reads or changes native's sink list. Holds the shell of the
+/// current default callback, if the SDK installed one.
+static SINK_LOCK: Mutex<SinkState> = Mutex::new(SinkState { default: None });
+
+struct SinkState {
+    /// The default callback the SDK installed, until the default output is replaced.
+    default: Option<&'static CallbackShell>,
 }
 
 thread_local! {
     /// How many [`on_log`] invocations are running on this thread. No destructor, so it is usable
     /// during thread teardown.
     static CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// True while this thread holds [`SINK_LOCK`]. No destructor.
+    static HOLDS_SINK_LOCK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// [`SINK_LOCK`], held by this thread.
+struct SinkGuard {
+    state: MutexGuard<'static, SinkState>,
+}
+
+impl Drop for SinkGuard {
+    fn drop(&mut self) {
+        HOLDS_SINK_LOCK.with(|h| h.set(false));
+    }
+}
+
+/// Takes [`SINK_LOCK`], or returns `None` when **this thread already holds it**.
+///
+/// That happens when native logs synchronously during a locked call (for example
+/// `SzLogging_setDefaultOutput` logs an ERROR when it cannot open the file) and a callback on this
+/// thread calls [`SzLogging::set_default_log_level`] or [`SzLogging::get_effective_log_level`].
+/// Re-locking would deadlock; the thread already has exclusive access, and those calls change no
+/// sink-list structure, so they proceed. Sink-changing calls are refused inside callbacks first.
+///
+/// User callbacks never run under the lock, except when native logs synchronously during a locked
+/// call as above. Replaced closures are dropped after it is released.
+fn lock_sinks() -> Option<SinkGuard> {
+    if HOLDS_SINK_LOCK.with(Cell::get) {
+        return None;
+    }
+    // Poisoning: only SDK code runs under the lock (callbacks catch their panics), and the state
+    // is a single pointer, never left half-updated.
+    let state = SINK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    HOLDS_SINK_LOCK.with(|h| h.set(true));
+    Some(SinkGuard { state })
 }
 
 /// True while this thread runs a callback registered through this SDK.
@@ -79,20 +221,30 @@ impl Drop for DepthGuard {
     }
 }
 
-/// Refuses a sink-changing call made from inside a callback (4.5.0 would rebuild the sink list
-/// native is iterating on this thread).
+/// The error for a sink-changing call made from inside a callback (4.5.0 would rebuild the sink
+/// list native is iterating on this thread).
+fn inside_callback_error(operation: &str) -> SzError {
+    // SZ-FUTURE(GDEV-4960 sink changes from inside a callback)
+    requires_newer_senzing(&format!("{operation} from inside a log callback"))
+}
+
+/// Refuses a sink-changing call made from inside a callback.
 fn refuse_inside_callback(operation: &str) -> SzResult<()> {
     if inside_callback() {
-        // SZ-FUTURE(GDEV-4960 sink changes from inside a callback)
-        return Err(requires_newer_senzing(&format!(
-            "{operation} from inside a log callback"
-        )));
+        return Err(inside_callback_error(operation));
     }
     Ok(())
 }
 
-/// Native entry point for every Rust registration (`SzLogCallback`). `user_data` is that
-/// registration's own [`CallbackSlot`]; nothing here is shared between registrations.
+/// [`lock_sinks`] for a sink-changing call: refused inside a callback, where this thread may
+/// already hold the lock and native is iterating the sink list.
+fn lock_sinks_for_change(operation: &str) -> SzResult<SinkGuard> {
+    refuse_inside_callback(operation)?;
+    lock_sinks().ok_or_else(|| inside_callback_error(operation))
+}
+
+/// Native entry point for every Rust callback (`SzLogCallback`). `user_data` is that callback's own
+/// [`CallbackShell`]; nothing here is shared between registrations.
 unsafe extern "C" fn on_log(
     level: c_int,
     module: *const c_char,
@@ -106,23 +258,16 @@ unsafe extern "C" fn on_log(
     let Some(level) = SzLogLevel::from_native(level).filter(|l| *l != SzLogLevel::Off) else {
         return;
     };
-    // SAFETY: user_data is a CallbackSlot from `CallbackSlot::new_raw`. It is freed only after
-    // `SzLogging_unregisterCallback` returned outside any callback (see `unregister`), and is
-    // otherwise leaked, so it is live whenever native can still call this registration.
-    let slot = unsafe { &*user_data.cast::<CallbackSlot>() };
-    if !slot.active.load(Ordering::Acquire) {
-        return;
-    }
+    // SAFETY: user_data is a CallbackShell from `CallbackShell::new`, which is never freed.
+    let shell = unsafe { &*user_data.cast::<CallbackShell>() };
     // SAFETY: native passes NUL-terminated strings valid for the duration of this call.
     let (module, message) = unsafe { (CStr::from_ptr(module), CStr::from_ptr(message)) };
     // SZ-FUTURE(SzLogging_registerCallbackEx SzLogRecord.timestamp_ns / thread_id)
     let record = SzLogRecord::new(level, module, message, None, None);
+    // Held across the closure's drop too: a registration it captured is then dropped as "inside a
+    // callback", so it does not rebuild the sink list native is iterating.
     let _depth = DepthGuard::enter();
-    // AssertUnwindSafe: the closure is user-owned and only called through `&dyn Fn`; state it left
-    // half-updated by a panic is its own (mutexes poison), as with `std::thread::spawn`.
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| (slot.callback)(&record))) {
-        discard_panic(payload);
-    }
+    shell.invoke(&record);
 }
 
 /// Drops a caught panic payload without letting a panicking `Drop` of the payload unwind into
@@ -133,32 +278,33 @@ fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
     }
 }
 
-/// Unregisters `handle` and frees `slot`, or, inside a callback, deactivates and leaks it.
+/// Unregisters `handle` and deactivates `shell`; the closure is dropped as soon as nothing runs it.
+///
+/// Inside a callback the native registration is left in place (inactive): on 4.5.0 unregistering
+/// there rebuilds the sink list native is iterating on this thread.
 ///
 /// # Safety
 ///
-/// `handle` and `slot` must come from one accepted registration, and this must be called once.
-pub(crate) unsafe fn unregister(handle: NonNull<c_void>, slot: NonNull<CallbackSlot>) {
-    // SAFETY: the slot is live until freed below.
-    unsafe { slot.as_ref() }
-        .active
-        .store(false, Ordering::Release);
-    if inside_callback() {
-        // 4.5.0: unregistering here rebuilds the sink list native is iterating on this thread, and
-        // the closure may still be running here or on other threads. Leave the (now inactive)
-        // native registration in place and leak the slot.
-        // SZ-FUTURE(SzLogging_registerCallbackEx release): unregister, and native releases the slot
-        // after its last invocation.
-        return;
+/// `handle` must come from the accepted registration that `shell` was passed to, and this must be
+/// called once.
+pub(crate) unsafe fn unregister(handle: NonNull<c_void>, shell: &'static CallbackShell) {
+    let callback = shell.deactivate();
+    if !inside_callback()
+        && let Some(_sinks) = lock_sinks()
+    {
+        // SAFETY: an accepted handle, unregistered exactly once. 4.5.0 ignores it once static
+        // destruction has started and does not wait for running invocations; the shell stays
+        // valid either way.
+        unsafe { native::SzLogging_unregisterCallback(handle.as_ptr()) };
+        // SZ-FUTURE(SzLogging_registerCallbackEx release): native reports the last invocation.
     }
-    // SAFETY: an accepted handle, unregistered exactly once.
-    unsafe { native::SzLogging_unregisterCallback(handle.as_ptr()) };
-    // Nothing can call the closure any more: with the GDEV-4960 fix unregister waited for in-flight
-    // invocations; on 4.5.0 the documented usage rule guarantees there are none.
-    // SAFETY: native no longer references the slot; it came from Box::leak.
-    let slot = unsafe { Box::from_raw(slot.as_ptr()) };
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(slot))) {
-        discard_panic(payload);
+    drop_callback(callback);
+}
+
+/// Deactivates a replaced default callback, outside [`SINK_LOCK`].
+fn retire_default(previous: Option<&'static CallbackShell>) {
+    if let Some(shell) = previous {
+        drop_callback(shell.deactivate());
     }
 }
 
@@ -168,22 +314,23 @@ impl SzLogging {
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
-        refuse_inside_callback("registering a log callback")?;
-        let slot = CallbackSlot::new_raw(callback);
-        // SAFETY: on_log matches SzLogCallback; the slot stays allocated while native may call it.
+        let sinks = lock_sinks_for_change("registering a log callback")?;
+        let shell = CallbackShell::new(callback);
+        // SAFETY: on_log matches SzLogCallback; the shell is never freed.
         let handle = unsafe {
             native::SzLogging_registerCallbackWithFormat(
                 Some(on_log),
-                slot.as_ptr().cast::<c_void>(),
+                shell.user_data(),
                 options.min_level.to_native(),
                 options.format.to_native(),
             )
         };
+        drop(sinks);
         match NonNull::new(handle) {
-            Some(handle) => Ok(SzLogRegistration::new(handle, slot)),
+            Some(handle) => Ok(SzLogRegistration::new(handle, shell)),
             None => {
-                // SAFETY: native refused, so it holds no reference to the slot.
-                drop(unsafe { Box::from_raw(slot.as_ptr()) });
+                // Native refused and holds no reference; the two-word shell stays leaked.
+                drop_callback(shell.deactivate());
                 // Level and format come from Rust enums and the callback is non-null, so native
                 // refuses only when it is shutting down (process exit) or out of memory.
                 Err(SzError::unrecoverable(
@@ -198,7 +345,8 @@ impl SzLogging {
     /// Uses `SzLogging_registerCallbackWithFormat`. The returned [`SzLogRegistration`] unregisters
     /// on drop. While it lives, native lowers the effective level to `options.min_level` if needed.
     ///
-    /// On Senzing 4.5.0, register before the first engine initialization or after `destroy()`
+    /// On Senzing 4.5.0, register before the first initialization of any subsystem or after
+    /// `destroy()`
     /// (the [usage rule](crate::logging#the-senzing-450-usage-rule)).
     ///
     /// # Examples
@@ -273,8 +421,8 @@ impl SzLogging {
     /// `Legacy`).
     ///
     /// There is no handle: the callback stays until [`set_default_output`](Self::set_default_output)
-    /// or another `set_default_callback` replaces it. On Senzing 4.5.0 the replaced closure is
-    /// leaked (there is no release hook), so set a default callback once rather than repeatedly.
+    /// or another `set_default_callback` replaces it. The replaced closure is then deactivated and
+    /// dropped as soon as no invocation is running it.
     ///
     /// # Examples
     ///
@@ -293,16 +441,13 @@ impl SzLogging {
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<()> {
-        refuse_inside_callback("set_default_callback")?;
-        // Leaked: 4.5.0 has no release hook, and freeing a replaced default callback would require
-        // the SDK to track which closure is the current default.
-        // SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
-        let slot = CallbackSlot::new_raw(callback);
-        // SAFETY: on_log matches SzLogCallback; the slot is never freed. The return is always null.
+        let mut sinks = lock_sinks_for_change("set_default_callback")?;
+        let shell = CallbackShell::new(callback);
+        // SAFETY: on_log matches SzLogCallback; the shell is never freed. The return is always null.
         unsafe {
             native::SzLogging_setDefaultCallback(
                 Some(on_log),
-                slot.as_ptr().cast::<c_void>(),
+                shell.user_data(),
                 options.min_level.to_native(),
             );
         }
@@ -312,6 +457,12 @@ impl SzLogging {
             // SAFETY: plain value call with an in-range format.
             unsafe { native::SzLogging_setDefaultFormatter(options.format.to_native()) };
         }
+        let previous = sinks.state.default.replace(shell);
+        drop(sinks);
+        // Native no longer delivers to the replaced shell (outside a usage-rule break); deactivate
+        // it so its closure is dropped once idle. Its memory stays valid.
+        // SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
+        retire_default(previous);
         Ok(())
     }
 
@@ -377,10 +528,17 @@ impl SzLogging {
             }
         };
         let param = path.as_ref().map_or(ptr::null(), |p| p.as_ptr());
+        let mut sinks = lock_sinks_for_change("set_default_output")?;
         // SAFETY: param is null or a NUL-terminated path that outlives the call.
         unsafe { native::SzLogging_setDefaultOutput(output_type.cast_signed(), param) };
         // SZ-FUTURE(int SzLogging_setDefaultOutput): 4.5.0 returns void; a file that cannot be
-        // opened is caught by `check_log_file_writable` above instead.
+        // opened is caught by `check_log_file_writable` above instead. Native replaced the default
+        // sink, so a default callback is retired. (If native still fails after the pre-check, e.g.
+        // on an append-only file, it keeps the old sink; a retired default callback then stays
+        // silent until the next default is set.)
+        let previous = sinks.state.default.take();
+        drop(sinks);
+        retire_default(previous);
         Ok(())
     }
 
@@ -425,9 +583,10 @@ impl SzLogging {
     ///
     /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
     pub fn set_default_format(format: SzLogFormat) -> SzResult<()> {
-        refuse_inside_callback("set_default_format")?;
+        let sinks = lock_sinks_for_change("set_default_format")?;
         // SAFETY: plain value call with an in-range format.
         unsafe { native::SzLogging_setDefaultFormatter(format.to_native()) };
+        drop(sinks);
         // SZ-FUTURE(int SzLogging_setDefaultFormatter): status return.
         Ok(())
     }
@@ -452,7 +611,8 @@ impl SzLogging {
     }
 
     /// Sets the default output's level (`SzLogging_setLogLevel`). Registered callbacks keep their
-    /// own levels. Safe at any time, from any thread, including inside a callback.
+    /// own levels. Safe at any time, from any thread, including inside a callback: the SDK
+    /// serializes it against its other logging calls (4.5.0 updates the sink list unlocked).
     ///
     /// Marks native logging as user-configured, like
     /// [`set_default_format`](Self::set_default_format).
@@ -470,7 +630,11 @@ impl SzLogging {
     ///
     /// None on Senzing 4.5.0 (the native call returns no status).
     pub fn set_default_log_level(level: SzLogLevel) -> SzResult<()> {
-        // SAFETY: plain value call with an in-range level. Safe at any time, also in a callback.
+        // None: this thread already holds the lock (native is logging synchronously into a callback
+        // during a locked call); it has exclusive access already, so proceed (see `lock_sinks`).
+        let _sinks = lock_sinks();
+        // SAFETY: plain value call with an in-range level. Changes levels only, no sink-list
+        // structure, so it is also safe inside a callback.
         unsafe { native::SzLogging_setLogLevel(level.to_native()) };
         // SZ-FUTURE(int SzLogging_setLogLevel): status return.
         Ok(())
@@ -498,7 +662,8 @@ impl SzLogging {
     }
 
     /// The effective level (`SzLogging_getLogLevel`): the minimum over the default output and every
-    /// registered callback. A message below it is not even formatted. Safe at any time.
+    /// registered callback. A message below it is not even formatted. Safe at any time, including
+    /// inside a callback; serialized against the SDK's other logging calls.
     ///
     /// # Examples
     ///
@@ -516,6 +681,7 @@ impl SzLogging {
     ///
     /// * `SzError::Unknown` - native returned a value outside `SzLogLevel`
     pub fn get_effective_log_level() -> SzResult<SzLogLevel> {
+        let _sinks = lock_sinks(); // None: already held by this thread (see set_default_log_level)
         // SAFETY: plain value call.
         let value = unsafe { native::SzLogging_getLogLevel() };
         level_from_native(value, "SzLogging_getLogLevel")
@@ -630,8 +796,8 @@ impl SzLogging {
     /// [`set_default_callback`](Self::set_default_callback) with a closure.
     ///
     /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
-    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced; on
-    /// Senzing 4.5.0 a replaced closure is leaked, so set it once.
+    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced;
+    /// a replaced closure is dropped as soon as no invocation is running it.
     ///
     /// # Examples
     ///
@@ -751,31 +917,59 @@ fn check_log_file_writable(path: &Path) -> SzResult<()> {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::AtomicBool;
 
     /// Calls the trampoline the way native does.
-    fn deliver(slot: NonNull<CallbackSlot>, level: c_int, module: &CStr, message: &CStr) {
-        // SAFETY: valid strings and a live slot.
-        unsafe {
-            on_log(
-                level,
-                module.as_ptr(),
-                message.as_ptr(),
-                slot.as_ptr().cast(),
-            )
-        };
+    fn deliver(shell: &'static CallbackShell, level: c_int, module: &CStr, message: &CStr) {
+        // SAFETY: valid strings and a never-freed shell.
+        unsafe { on_log(level, module.as_ptr(), message.as_ptr(), shell.user_data()) };
     }
 
-    fn free(slot: NonNull<CallbackSlot>) {
-        // SAFETY: test-owned slot, freed once.
-        drop(unsafe { Box::from_raw(slot.as_ptr()) });
+    /// Counts drops of the closure that captures it, and records whether any drop happened inside
+    /// a callback or while the closure was running.
+    struct DropProbe {
+        drops: Arc<AtomicUsize>,
+        running: Arc<AtomicUsize>,
+        bad_drop: Arc<AtomicBool>,
+        dropped_inside_callback: Arc<AtomicBool>,
+    }
+
+    impl DropProbe {
+        fn new() -> Self {
+            Self {
+                drops: Arc::default(),
+                running: Arc::default(),
+                bad_drop: Arc::default(),
+                dropped_inside_callback: Arc::default(),
+            }
+        }
+
+        fn share(&self) -> Self {
+            Self {
+                drops: Arc::clone(&self.drops),
+                running: Arc::clone(&self.running),
+                bad_drop: Arc::clone(&self.bad_drop),
+                dropped_inside_callback: Arc::clone(&self.dropped_inside_callback),
+            }
+        }
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            if self.running.load(Ordering::SeqCst) != 0 {
+                self.bad_drop.store(true, Ordering::SeqCst);
+            }
+            self.dropped_inside_callback
+                .store(inside_callback(), Ordering::SeqCst);
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
     fn test_trampoline_delivers_and_filters() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&calls);
-        let slot = CallbackSlot::new_raw(Box::new(move |r: &SzLogRecord<'_>| {
+        let shell = CallbackShell::new(Box::new(move |r: &SzLogRecord<'_>| {
             assert_eq!(r.message(), "x");
             assert_eq!(r.module(), "m");
             assert_eq!(r.level(), SzLogLevel::Info);
@@ -784,55 +978,168 @@ mod tests {
             assert!(inside_callback());
             counter.fetch_add(1, Ordering::SeqCst);
         }));
-        deliver(slot, 2, c"m:h", c"x");
-        deliver(slot, 99, c"m:h", c"x"); // level out of range: dropped
-        deliver(slot, 6, c"m:h", c"x"); // OFF is never a message level: dropped
+        deliver(shell, 2, c"m:h", c"x");
+        deliver(shell, 99, c"m:h", c"x"); // level out of range: dropped
+        deliver(shell, 6, c"m:h", c"x"); // OFF is never a message level: dropped
         // SAFETY: null arguments are rejected before any dereference.
         unsafe {
-            on_log(2, ptr::null(), c"x".as_ptr(), slot.as_ptr().cast());
+            on_log(2, ptr::null(), c"x".as_ptr(), shell.user_data());
             on_log(2, c"m".as_ptr(), c"x".as_ptr(), ptr::null_mut());
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(!inside_callback(), "depth restored");
 
-        // SAFETY: test-owned slot.
-        unsafe { slot.as_ref() }
-            .active
-            .store(false, Ordering::SeqCst);
-        deliver(slot, 2, c"m:h", c"x");
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "inactive slot is not called"
-        );
-        free(slot);
+        let taken = shell.deactivate();
+        assert!(taken.is_some(), "idle: deactivation hands the closure out");
+        drop_callback(taken);
         assert_eq!(
             Arc::strong_count(&calls),
             1,
-            "freeing the slot drops the closure"
+            "dropping it drops the captures"
+        );
+        deliver(shell, 2, c"m:h", c"x");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "inactive shell is not called"
+        );
+        assert!(shell.deactivate().is_none(), "the closure is taken once");
+        assert_eq!(shell.state.load(Ordering::SeqCst), 0, "no count leaked");
+    }
+
+    #[test]
+    fn test_deactivate_drops_captures_so_channel_disconnects() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shell = CallbackShell::new(Box::new(move |r: &SzLogRecord<'_>| {
+            let _ = tx.send(r.message().into_owned());
+        }));
+        deliver(shell, 4, c"m:h", c"one");
+        assert_eq!(rx.recv().unwrap(), "one");
+        drop_callback(shell.deactivate());
+        assert_eq!(
+            rx.try_recv().unwrap_err(),
+            std::sync::mpsc::TryRecvError::Disconnected
+        );
+    }
+
+    /// Deactivated from inside its own invocation: the closure is dropped when that invocation
+    /// returns (by the trampoline, still inside the callback), not leaked.
+    #[test]
+    fn test_deactivate_inside_own_invocation_drops_after_it_returns() {
+        let probe = DropProbe::new();
+        let held = probe.share();
+        let me: Arc<std::sync::OnceLock<&'static CallbackShell>> = Arc::default();
+        let own = Arc::clone(&me);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let shell = CallbackShell::new(Box::new(move |_r: &SzLogRecord<'_>| {
+            let _keep = &held;
+            held.running.fetch_add(1, Ordering::SeqCst);
+            counter.fetch_add(1, Ordering::SeqCst);
+            let taken = own.get().unwrap().deactivate();
+            assert!(taken.is_none(), "running: not handed out");
+            held.running.fetch_sub(1, Ordering::SeqCst);
+        }));
+        me.set(shell).unwrap();
+        deliver(shell, 4, c"m:h", c"x");
+        assert_eq!(probe.drops.load(Ordering::SeqCst), 1, "dropped once idle");
+        assert!(!probe.bad_drop.load(Ordering::SeqCst), "not while running");
+        assert!(
+            probe.dropped_inside_callback.load(Ordering::SeqCst),
+            "dropped inside the callback context"
+        );
+        deliver(shell, 4, c"m:h", c"x");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "never called again");
+    }
+
+    /// The shell state machine under contention: a few threads invoke while this one deactivates.
+    /// The closure is dropped exactly once, never while running, and never called after the drop.
+    ///
+    /// Few threads and a short callback make the in-flight count pass through 0 often, which is
+    /// where a split `active` + `in_flight` design drops a closure a new invocation is running
+    /// (detected as `bad_drop`; see `CallbackShell`). Many short rounds vary where deactivation
+    /// lands: against that split design this test failed 7 of 8 runs (about 0.7 s each).
+    #[test]
+    fn test_shell_concurrent_invoke_and_deactivate() {
+        const THREADS: usize = 3;
+        const ROUNDS: usize = 20_000;
+        let (mut bad_drops, mut after_drops, mut late_calls) = (0, 0, 0);
+        for round in 0..ROUNDS {
+            let probe = DropProbe::new();
+            let held = probe.share();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
+            let after_drop = Arc::new(AtomicBool::new(false));
+            let seen_after_drop = Arc::clone(&after_drop);
+            let drops = Arc::clone(&probe.drops);
+            let shell = CallbackShell::new(Box::new(move |_r: &SzLogRecord<'_>| {
+                held.running.fetch_add(1, Ordering::SeqCst);
+                if drops.load(Ordering::SeqCst) != 0 {
+                    seen_after_drop.store(true, Ordering::SeqCst);
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                held.running.fetch_sub(1, Ordering::SeqCst);
+            }));
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut late = false;
+            std::thread::scope(|s| {
+                for _ in 0..THREADS {
+                    let stop = Arc::clone(&stop);
+                    s.spawn(move || {
+                        while !stop.load(Ordering::SeqCst) {
+                            deliver(shell, 4, c"m:h", c"x");
+                        }
+                    });
+                }
+                while calls.load(Ordering::SeqCst) < round % 64 {
+                    std::hint::spin_loop();
+                }
+                drop_callback(shell.deactivate());
+                // Wait until the last in-flight invocation dropped it, while delivery continues.
+                while probe.drops.load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                let at_drop = calls.load(Ordering::SeqCst);
+                for _ in 0..50 {
+                    std::thread::yield_now();
+                }
+                late = calls.load(Ordering::SeqCst) != at_drop;
+                stop.store(true, Ordering::SeqCst);
+            });
+            assert_eq!(probe.drops.load(Ordering::SeqCst), 1, "round {round}");
+            assert_eq!(shell.state.load(Ordering::SeqCst), 0, "round {round}");
+            bad_drops += usize::from(probe.bad_drop.load(Ordering::SeqCst));
+            after_drops += usize::from(after_drop.load(Ordering::SeqCst));
+            late_calls += usize::from(late);
+        }
+        assert_eq!(
+            (bad_drops, after_drops, late_calls),
+            (0, 0, 0),
+            "rounds that dropped while running / ran after the drop / were called after the drop"
         );
     }
 
     #[test]
     fn test_panic_does_not_cross_the_trampoline() {
-        let slot = CallbackSlot::new_raw(Box::new(|_r: &SzLogRecord<'_>| {
+        let shell = CallbackShell::new(Box::new(|_r: &SzLogRecord<'_>| {
             panic!("callback panic (expected by this test)");
         }));
         // An escaping panic would abort the test binary (extern "C").
-        deliver(slot, 4, c"m:h", c"x");
+        deliver(shell, 4, c"m:h", c"x");
         assert!(!inside_callback(), "depth restored after a panic");
-        free(slot);
+        assert_eq!(shell.state.load(Ordering::SeqCst), ACTIVE, "count restored");
+        drop_callback(shell.deactivate());
     }
 
     #[test]
     fn test_sink_changes_refused_inside_callback() {
         let results = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&results);
-        let slot = CallbackSlot::new_raw(Box::new(move |_r: &SzLogRecord<'_>| {
+        let shell = CallbackShell::new(Box::new(move |_r: &SzLogRecord<'_>| {
             sink.lock().unwrap().push(refuse_inside_callback("op"));
         }));
-        deliver(slot, 4, c"m:h", c"x");
-        free(slot);
+        deliver(shell, 4, c"m:h", c"x");
+        drop_callback(shell.deactivate());
         let results = results.lock().unwrap();
         let err = results[0].as_ref().unwrap_err();
         assert!(matches!(err, SzError::Configuration(_)));
@@ -843,6 +1150,40 @@ mod tests {
         assert!(
             refuse_inside_callback("op").is_ok(),
             "allowed outside callbacks"
+        );
+    }
+
+    /// Native logs synchronously into a callback during a call that holds the SDK lock; the
+    /// callback's `get_effective_log_level` must not self-deadlock, and a sink change is refused.
+    #[test]
+    fn test_level_calls_inside_callback_under_held_lock_do_not_deadlock() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let results = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&results);
+            let shell = CallbackShell::new(Box::new(move |_r: &SzLogRecord<'_>| {
+                let mut out = sink.lock().unwrap();
+                out.push(SzLogging::get_effective_log_level().map(drop));
+                out.push(lock_sinks_for_change("op").map(drop));
+            }));
+            {
+                let _held = lock_sinks().expect("not held yet");
+                assert!(lock_sinks().is_none(), "held by this thread");
+                deliver(shell, 4, c"m:h", c"x"); // as native's synchronous LOG_ERROR would
+            }
+            assert!(lock_sinks().is_some(), "released");
+            drop_callback(shell.deactivate());
+            let _ = done_tx.send(std::mem::take(&mut *results.lock().unwrap()));
+        });
+        let results = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("no self-deadlock");
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_ok(), "{:?}", results[0]);
+        assert!(
+            matches!(results[1], Err(SzError::Configuration(_))),
+            "{:?}",
+            results[1]
         );
     }
 

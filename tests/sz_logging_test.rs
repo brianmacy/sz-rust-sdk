@@ -397,13 +397,13 @@ fn test_default_callback_with_format() {
         collect(&rx).is_empty(),
         "replaced default callback is not called"
     );
-    // 4.5.0 has no release hook: the replaced closure is leaked, never freed.
-    assert!(!freed.load(Ordering::SeqCst));
+    // Replaced and idle: deactivated and dropped (its shell stays valid for native).
+    assert!(freed.load(Ordering::SeqCst), "replaced closure is dropped");
 }
 
 #[test]
 #[serial]
-fn test_drop_inside_own_callback_deactivates_and_leaks() {
+fn test_drop_inside_own_callback_deactivates_and_drops_after_return() {
     let _reset = Reset::quiet();
     let freed = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -423,10 +423,8 @@ fn test_drop_inside_own_callback_deactivates_and_leaks() {
     emit_error("self-drop-1");
     emit_error("self-drop-2");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "not called after its drop");
-    assert!(
-        !freed.load(Ordering::SeqCst),
-        "leaked: it may still be running on 4.5.0"
-    );
+    // Dropped when its own invocation returned; the inactive native registration stays.
+    assert!(freed.load(Ordering::SeqCst), "closure dropped once idle");
 }
 
 #[test]
@@ -806,7 +804,7 @@ fn test_concurrent_delivery_to_stable_registration() -> SzResult<()> {
     Ok(())
 }
 
-/// A replaced default callback is no longer called and (4.5.0) is leaked, not freed.
+/// A replaced default callback is no longer called, and its closure is dropped once idle.
 #[test]
 #[serial]
 fn test_default_callback_replaced_by_default_callback() {
@@ -842,8 +840,63 @@ fn test_default_callback_replaced_by_default_callback() {
     );
     assert!(collect(&rx1).is_empty(), "the replaced one is not");
     assert!(
-        !first_freed.load(Ordering::SeqCst),
-        "4.5.0: replaced closure is leaked"
+        first_freed.load(Ordering::SeqCst),
+        "replaced closure is dropped"
     );
-    assert!(!second_freed.load(Ordering::SeqCst));
+    assert!(!second_freed.load(Ordering::SeqCst), "current one is kept");
+    SzLogging::set_default_output(SzLogOutput::Null).unwrap();
+    assert!(
+        second_freed.load(Ordering::SeqCst),
+        "replaced by an output: dropped"
+    );
+}
+
+/// Native logs synchronously into a callback while the SDK holds its logging lock (here:
+/// `set_default_output` on an append-only file passes the SDK's append pre-check, then native's
+/// truncating open fails and logs an ERROR on the calling thread). The callback's
+/// `set_default_log_level` / `get_effective_log_level` must not self-deadlock.
+#[cfg(target_os = "macos")]
+#[test]
+#[serial]
+fn test_level_calls_from_callback_during_locked_call_do_not_deadlock() {
+    let _reset = Reset::quiet();
+    let path = scratch_dir().join("append-only.log");
+    std::fs::write(&path, b"").expect("create file");
+    let c_path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
+    // SAFETY: a NUL-terminated path; UF_APPEND makes the file append-only (owner may set it).
+    assert_eq!(
+        unsafe { libc::chflags(c_path.as_ptr(), libc::UF_APPEND) },
+        0
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let registration = SzLogging::register(SzLogLevel::Error, move |r| {
+        let level = SzLogging::set_default_log_level(SzLogLevel::Error)
+            .and_then(|()| SzLogging::get_effective_log_level());
+        let _ = tx.send((r.message().into_owned(), level));
+    })
+    .unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let target = path.clone();
+    thread::spawn(move || {
+        let _ = done_tx.send(SzLogging::set_default_output(SzLogOutput::file(target)));
+    });
+    let result = done_rx.recv_timeout(WAIT);
+    // SAFETY: as above; clears the flag so the file can be removed.
+    unsafe { libc::chflags(c_path.as_ptr(), 0) };
+    let _ = std::fs::remove_file(&path);
+    let Ok(result) = result else {
+        // The stuck thread holds the SDK's logging lock forever, so every later logging call
+        // (this test's drops included) would hang: fail loudly instead.
+        eprintln!("set_default_output self-deadlocked in a callback under the SDK logging lock");
+        std::process::abort();
+    };
+    result.expect("pre-check passes");
+    let (message, level) = rx.recv_timeout(WAIT).expect("native logged synchronously");
+    assert!(
+        message.contains("Failed to create file log sink"),
+        "{message}"
+    );
+    assert_eq!(level.expect("level calls succeed"), SzLogLevel::Error);
+    drop(registration);
 }

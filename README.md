@@ -484,12 +484,18 @@ SzLogging::set_default_log_level(SzLogLevel::Warn)?; // safe at any time
 ```
 
 **Senzing 4.5.0 usage rule: change registrations, the default callback, output or format only
-while no engine threads are running — before the first engine initialization (`get_engine()` /
-`get_diagnostic()`) or after `destroy()`.** `set_default_log_level` / `get_effective_log_level`
-are safe at any time. Joining your own threads is not enough (Senzing's lock-watcher thread logs
-once the engine is initialized). `SzLogging` needs no environment, but the rule follows engine
-threads, so it still applies. The SDK does not enforce the rule; the full concurrency guarantees
-need the GDEV-4960 native fix.
+while no Senzing threads are running — before the first initialization of any subsystem
+(`get_engine()`, `get_diagnostic()`, `get_config_manager()` or `get_product()`, each runs its
+native `*_init`) or after `destroy()`.** Joining your own threads is not enough (Senzing's
+lock-watcher thread logs once the engine is initialized). `SzLogging` needs no environment, but
+the rule follows Senzing threads, so it still applies.
+
+- Breaking the rule is undefined behavior inside native: 4.5.0 rebuilds its sink list unlocked
+  while logging threads iterate it. The SDK keeps its own memory valid (callback shells are never
+  freed) but cannot make native safe, and does not enforce the rule.
+- `set_default_log_level` / `get_effective_log_level` are safe at any time, also while logging
+  threads run: the SDK serializes them against its other logging calls.
+- The full concurrency guarantees need the GDEV-4960 native fix.
 
 **Recipes**
 
@@ -525,8 +531,15 @@ level and the Legacy format to the default output unless you configured them fir
 
 **Callbacks** run on the logging thread, concurrently across threads: keep them fast and never
 call engine methods from them. A panic in a callback is caught at the FFI boundary. On 4.5.0,
-sink changes from inside a callback return an error, and dropping a registration inside a
-callback deactivates and leaks its closure (native may still be running it).
+sink changes from inside a callback return an error.
+
+**Closure lifetime:** native holds a pointer to a small per-callback shell, never freed (two
+words), not to the closure: 4.5.0 does not wait for running invocations when it unregisters and
+ignores unregistering during process exit. Dropping a registration, or replacing a default
+callback, deactivates it and drops the closure (and its captures, such as a channel sender) as
+soon as no invocation is running it. A registration dropped inside a callback leaves an inactive
+native registration for the rest of the process: native still formats each record for it, and
+its minimum level keeps the effective level lowered.
 
 **Needs Senzing >= 4.5.1 / 4.6.0** (returns `SzError::Configuration` naming the native function
 until then; record fields return `None`): `SzLogRegistration::set_level` / `level`,

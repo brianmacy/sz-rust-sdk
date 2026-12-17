@@ -9,10 +9,11 @@
 //! # All state is native
 //!
 //! Registrations, levels, formats and the default output live in native libSzLogging. The Rust side
-//! keeps one opaque handle per registration (plus the boxed closure native calls) and nothing
-//! else: every Rust registration is its own native registration, and dropping its
-//! [`SzLogRegistration`] calls `SzLogging_unregisterCallback`. There is no Rust registry,
-//! dispatcher, cache or formatter.
+//! keeps one opaque handle per registration, the boxed closure native calls (behind a small shell
+//! that is never freed, see [Closure lifetime](#closure-lifetime)), one lock serializing the SDK's
+//! logging calls, and nothing else: every Rust registration is its own native registration, and
+//! dropping its [`SzLogRegistration`] calls `SzLogging_unregisterCallback`. There is no Rust
+//! registry, dispatcher, cache or formatter.
 //!
 //! # Senzing versions
 //!
@@ -33,21 +34,26 @@
 //! # The Senzing 4.5.0 usage rule
 //!
 //! **Change registrations, the default callback, the default output or the default format only
-//! while no engine threads are running: before the first engine initialization or after
+//! while no Senzing threads are running: before the first initialization or after
 //! [`destroy`](crate::SzEnvironmentCore::destroy).**
 //! [`set_default_log_level`](SzLogging::set_default_log_level) and
 //! [`get_effective_log_level`](SzLogging::get_effective_log_level) are safe at any
-//! time.
+//! time, also while logging threads run: the SDK serializes them against its other logging calls.
 //!
-//! - "Before the first engine initialization" means before the first `get_engine()` or
-//!   `get_diagnostic()` (they run `Sz_init`).
+//! - "The first initialization" means the first native `*_init` of **any** subsystem the
+//!   environment exposes: `get_engine()` (`Sz_init`), `get_diagnostic()` (`SzDiagnostic_init`),
+//!   `get_config_manager()` (`SzConfigMgr_init`) or `get_product()` (`SzProduct_init`). Each init
+//!   can start native threads and opens connections that log.
 //! - Joining your own worker threads is not enough: engine initialization starts Senzing's
 //!   lock-watcher thread, which logs on its own until destroy.
 //! - Why: in 4.5.0 these calls rebuild native's sink list without synchronizing with threads that
-//!   are logging. The SDK does not enforce the rule. The full concurrency guarantees (any call, any
-//!   thread, any time) need the GDEV-4960 native fix.
-//! - The rule follows engine threads, not an environment object: [`SzLogging`] needs no
-//!   environment, so configure it before the first engine initialization (that also captures the
+//!   are logging. Breaking the rule is **undefined behavior inside native** (the list is rebuilt
+//!   unlocked while logging threads iterate it). The SDK serializes its own calls and keeps its own
+//!   memory valid (a callback native still calls after unregistering is never freed memory), but
+//!   it cannot make native safe, and it does not enforce the rule. The full concurrency guarantees
+//!   (any call, any thread, any time) need the GDEV-4960 native fix.
+//! - The rule follows Senzing threads, not an environment object: [`SzLogging`] needs no
+//!   environment, so configure it before the first initialization (that also captures the
 //!   initialization messages) and change it again only after
 //!   [`destroy`](crate::SzEnvironmentCore::destroy).
 //!
@@ -73,7 +79,9 @@
 //! # Callback rules
 //!
 //! - Callbacks run synchronously on the thread that logs, concurrently across threads. Keep them
-//!   fast; hand expensive work to another thread (for example through a channel).
+//!   fast; hand expensive work to another thread (for example through a channel). Native can also
+//!   log synchronously from inside an `SzLogging` call (for example when a file output cannot be
+//!   opened), so a callback can run on the thread making that call.
 //! - Do not call engine, config, config-manager, product or diagnostic methods from a callback:
 //!   some messages are logged while the engine holds internal locks, so re-entering it can
 //!   deadlock.
@@ -87,22 +95,34 @@
 //!
 //! # Closure lifetime
 //!
-//! - Dropping a registration **outside any callback** unregisters it and then drops the closure
-//!   (and everything it captured, such as a channel sender) before `drop` returns. With the
-//!   GDEV-4960 native fix, unregistering waits for in-flight invocations; on 4.5.0 the usage rule
-//!   above guarantees there are none.
+//! Native holds a pointer to a small per-callback shell (two words), not to the closure. The shell
+//! is **never freed**: Senzing 4.5.0 does not wait for invocations running on other threads when
+//! it unregisters, and ignores unregistering altogether once process exit has begun, so native
+//! may call it at any later time. The shell counts running invocations, and the closure itself is
+//! dropped as soon as the registration is deactivated and no invocation is running it.
+//!
+//! - Dropping a registration **outside any callback** deactivates it (its closure is not called
+//!   again), unregisters it, and drops the closure (and everything it captured, such as a channel
+//!   sender) before `drop` returns, unless an invocation is still running it on another thread
+//!   (only possible when the usage rule is broken): then that invocation drops it when it returns.
 //! - Dropping a registration **inside a callback** (its own or another's) deactivates it at once,
-//!   so its closure is not called again, but leaves the native registration in place and **leaks**
-//!   the closure: on 4.5.0 unregistering there would rebuild the sink list native is iterating,
-//!   and the closure may still be running on this or another thread. Once the native release hook
-//!   ships, native frees it exactly after its last invocation instead.
-//! - "Inside a callback" means inside a callback registered through **this SDK**. Do not drop a
-//!   registration from inside a log callback registered some other way (C/C++, another language
-//!   binding in the same process): the SDK cannot tell, frees the closure, and an invocation may
-//!   still be running. Once the native release hook ships, native owns the free and this is safe.
-//! - A **default callback** ([`set_default_callback`](SzLogging::set_default_callback))
-//!   is leaked when it is replaced: 4.5.0 has no release hook, and freeing it would require the SDK
-//!   to track which closure is the current default.
+//!   but leaves the native registration in place: on 4.5.0 unregistering there would rebuild the
+//!   sink list native is iterating. The closure is still dropped once idle (for its own callback,
+//!   right after that invocation returns). The inactive native registration stays for the rest of
+//!   the process: native still formats every record at or above its level for it, and its minimum
+//!   level keeps the process-wide effective level lowered
+//!   ([`get_effective_log_level`](SzLogging::get_effective_log_level)). Once the native release
+//!   hook ships (GDEV-4960), unregistering inside a callback is allowed.
+//! - "Inside a callback" means inside a callback registered through **this SDK**. A registration
+//!   dropped from inside a log callback registered some other way (C/C++, another language binding
+//!   in the same process) is unregistered while native iterates the sink list: native undefined
+//!   behavior on 4.5.0. The SDK's own memory stays valid.
+//! - A **default callback** ([`set_default_callback`](SzLogging::set_default_callback)) is
+//!   deactivated when another default callback or a default output replaces it, and its closure is
+//!   dropped once idle.
+//! - At process exit native ignores unregistering, and registrations dropped at the end of `main`
+//!   may still be called by threads that log during exit: the shells make that safe (an inactive
+//!   shell is never called into the closure), which is why they are leaked on purpose.
 
 use crate::error::{SzError, SzResult};
 use std::borrow::Cow;
@@ -126,10 +146,13 @@ use std::time::{Duration, SystemTime};
 /// closure lifetime and `verbose_logging`.
 ///
 /// **Senzing 4.5.0 usage rule:** change registrations, the default callback, the default output or
-/// the default format only while no engine threads are running: before the first engine
-/// initialization or after `destroy()`. [`set_default_log_level`](Self::set_default_log_level) and
-/// [`get_effective_log_level`](Self::get_effective_log_level) are safe at any time. The full
-/// concurrency guarantees need the GDEV-4960 native fix.
+/// the default format only while no Senzing threads are running: before the first initialization
+/// of any subsystem (engine, diagnostic, config manager or product) or after `destroy()`. Breaking
+/// it is undefined behavior inside native, which the SDK cannot prevent (it keeps its own memory
+/// valid). [`set_default_log_level`](Self::set_default_log_level) and
+/// [`get_effective_log_level`](Self::get_effective_log_level) are safe at any time; the SDK
+/// serializes them against its other logging calls. The full concurrency guarantees need the
+/// GDEV-4960 native fix.
 ///
 /// The `*_callback` functions take a boxed [`SzLogCallback`]; [`register`](Self::register),
 /// [`register_thread_local`](Self::register_thread_local) and [`set_default`](Self::set_default)
@@ -141,7 +164,7 @@ use std::time::{Duration, SystemTime};
 /// use sz_rust_sdk::prelude::*;
 ///
 /// # let settings = "{}";
-/// // No environment needed: configure logging before the first engine initialization.
+/// // No environment needed: configure logging before the first initialization.
 /// SzLogging::set_default_output(SzLogOutput::Null)?;
 /// let registration = SzLogging::register(SzLogLevel::Info, |record| {
 ///     eprintln!("{} {}", record.level(), record);
@@ -690,10 +713,12 @@ pub type SzLogCallback = Box<dyn Fn(&SzLogRecord<'_>) + Send + Sync + 'static>;
 
 /// A live native callback registration. Dropping it unregisters the callback.
 ///
-/// - **Outside any callback**, drop calls `SzLogging_unregisterCallback` and then drops the
-///   closure (and everything it captured, such as a channel sender) before it returns.
-/// - **Inside a callback**, drop deactivates the closure (it is not called again) and leaks it,
-///   leaving the native registration in place; see [the module docs](crate::logging#closure-lifetime).
+/// - **Outside any callback**, drop deactivates the closure, calls `SzLogging_unregisterCallback`,
+///   and drops the closure (and everything it captured, such as a channel sender) before it
+///   returns, unless an invocation is still running it (then that invocation drops it).
+/// - **Inside a callback**, drop deactivates the closure (it is not called again) and drops it once
+///   idle, but leaves an inactive native registration in place for the rest of the process; see
+///   [the module docs](crate::logging#closure-lifetime).
 ///
 /// On Senzing 4.5.0, drop it only while nothing else logs (the
 /// [usage rule](crate::logging#the-senzing-450-usage-rule)).
@@ -711,23 +736,23 @@ pub type SzLogCallback = Box<dyn Fn(&SzLogRecord<'_>) + Send + Sync + 'static>;
 #[derive(Debug)]
 pub struct SzLogRegistration {
     handle: NonNull<c_void>,
-    slot: NonNull<crate::core::logging::CallbackSlot>,
+    shell: &'static crate::core::logging::CallbackShell,
 }
 
-// SAFETY: the handle is an opaque id (native: a counter that is never reused), and the slot holds a
-// `Send + Sync` closure plus an atomic flag. Every SzLogging_* function may be called from any
-// thread; the 4.5.0 timing rule is documented on the type.
+// SAFETY: the handle is an opaque id (native: a counter that is never reused), and the shell is
+// atomics plus a `Send + Sync` closure. Every SzLogging_* function may be called from any thread;
+// the 4.5.0 timing rule is documented on the type.
 unsafe impl Send for SzLogRegistration {}
 // SAFETY: as for `Send`; the methods taking `&self` touch no shared Rust state.
 unsafe impl Sync for SzLogRegistration {}
 
 impl SzLogRegistration {
-    /// Wraps a native handle and the slot passed to native as `user_data`.
+    /// Wraps a native handle and the shell passed to native as `user_data`.
     pub(crate) fn new(
         handle: NonNull<c_void>,
-        slot: NonNull<crate::core::logging::CallbackSlot>,
+        shell: &'static crate::core::logging::CallbackShell,
     ) -> Self {
-        Self { handle, slot }
+        Self { handle, shell }
     }
 
     /// Changes this callback's minimum level in place (`SzLogging_setCallbackLevel`).
@@ -766,8 +791,8 @@ impl SzLogRegistration {
 
 impl Drop for SzLogRegistration {
     fn drop(&mut self) {
-        // SAFETY: handle and slot come from one accepted registration, and Drop runs once.
-        unsafe { crate::core::logging::unregister(self.handle, self.slot) }
+        // SAFETY: handle and shell come from one accepted registration, and Drop runs once.
+        unsafe { crate::core::logging::unregister(self.handle, self.shell) }
     }
 }
 
