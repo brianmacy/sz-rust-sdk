@@ -57,7 +57,7 @@
 //!   initialization messages) and change it again only after
 //!   [`destroy`](crate::SzEnvironmentCore::destroy).
 //!
-//! # `verbose_logging` and engine initialization
+//! # `verbose_logging` and initialization
 //!
 //! Each component initialization (`Sz_init` and the other `*_init` calls) re-applies the
 //! environment's `verbose_logging` to the default output (level TRACE or ERROR, format
@@ -82,6 +82,10 @@
 //!   fast; hand expensive work to another thread (for example through a channel). Native can also
 //!   log synchronously from inside an `SzLogging` call (for example when a file output cannot be
 //!   opened), so a callback can run on the thread making that call.
+//! - Do not call `SzLogging` functions while holding a lock your callback also takes. The SDK holds
+//!   its own logging lock during those calls, and if native logs synchronously during one (for
+//!   example on a native failure path), your callback runs on that thread and blocks on your lock
+//!   while your thread waits on the SDK's: a deadlock.
 //! - Do not call engine, config, config-manager, product or diagnostic methods from a callback:
 //!   some messages are logged while the engine holds internal locks, so re-entering it can
 //!   deadlock.

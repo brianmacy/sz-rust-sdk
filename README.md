@@ -516,7 +516,7 @@ the record carries level and module, so the message has no prefix. `set_default(
 Senzing 4.5.0 `destroy()` does not flush it: call `set_default_output(..)` after `destroy()` before
 reading the file (Senzing >= 4.5.1 flushes at destroy). An unopenable path returns `BadInput`.
 
-**`verbose_logging`:** each engine initialization re-applies the environment's `verbose_logging`
+**`verbose_logging`:** each subsystem initialization (`*_init`) re-applies the environment's `verbose_logging`
 level and the Legacy format to the default output unless you configured them first.
 `set_default_log_level`, `set_default_format` and `set_default_callback` count as configuration;
 `set_default_output` and `register*` do not.
@@ -530,8 +530,13 @@ level and the Legacy format to the default output unless you configured them fir
 `thread_id()` needs Senzing >= 4.5.1. Thread-local registrations follow the OS thread.
 
 **Callbacks** run on the logging thread, concurrently across threads: keep them fast and never
-call engine methods from them. A panic in a callback is caught at the FFI boundary. On 4.5.0,
-sink changes from inside a callback return an error.
+call engine methods from them. Do not call `SzLogging` functions while holding a lock your
+callback also takes: if native logs synchronously during that call (a native failure path), the
+callback runs on your thread under the SDK's logging lock and deadlocks on yours. A panic in a
+callback is caught at the FFI boundary. On 4.5.0, sink changes from inside a callback return an
+error, and a default *callback* with several logging threads should use the Bare, Legacy or JSONL
+format: native's `Default` pattern formatter on the unlocked default callback sink races (torn
+timestamps; formally UB). Registered callbacks and the stderr/file/null outputs are unaffected.
 
 **Closure lifetime:** native holds a pointer to a small per-callback shell, never freed (two
 words), not to the closure: 4.5.0 does not wait for running invocations when it unregisters and

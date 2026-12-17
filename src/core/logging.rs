@@ -10,8 +10,9 @@
 //!   4.5.0 can call a callback after it was unregistered (it ignores unregister once static
 //!   destruction has started, and never waits for invocations running on other threads);
 //! - one process-wide lock ([`SINK_LOCK`]) serializing the SDK's sink-touching native calls: 4.5.0
-//!   locks only `addSink`/`removeSink`, while `setLogLevel`, `setDefaultCallback`,
-//!   `setDefaultFormatter` and `setDefaultOutput` change the sink list unlocked;
+//!   locks only `addSink`/`removeSink`, while `setDefaultCallback`, `setDefaultFormatter` and
+//!   `SzLogging_setDefaultOutput` change the sink list unlocked (`setLogLevel` only reads it and
+//!   sets atomic levels; it is serialized too);
 //! - a per-thread callback depth ([`inside_callback`]): native neither drains nor tolerates sink
 //!   changes made from inside a callback, so the SDK must know when a drop or a sink change
 //!   happens there.
@@ -424,6 +425,14 @@ impl SzLogging {
     /// or another `set_default_callback` replaces it. The replaced closure is then deactivated and
     /// dropped as soon as no invocation is running it.
     ///
+    /// **Senzing 4.5.0, several logging threads:** give a default *callback* the
+    /// [`Bare`](SzLogFormat::Bare), [`Legacy`](SzLogFormat::Legacy) or [`Jsonl`](SzLogFormat::Jsonl)
+    /// format, not [`Default`](SzLogFormat::Default). Native's default callback sink has no lock
+    /// and the `Default` pattern formatter rewrites a cached timestamp on every record, so threads
+    /// logging at once race inside native (torn timestamps; formally undefined behavior). Registered
+    /// callbacks (native formats `Default` as the message only) and the stderr, stdout, file and
+    /// null outputs are not affected.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -470,9 +479,10 @@ impl SzLogging {
     /// Senzing 4.5.0 the default format resets to `Legacy`, so call
     /// [`set_default_format`](Self::set_default_format) **after** this.
     ///
-    /// For a file, the SDK first opens the path for append (creating it and any missing parent
-    /// directories, as native does) and returns `BadInput` if that fails: Senzing 4.5.0 reports no
-    /// status, so this is the only way to report an unusable path. The previous output is kept.
+    /// For a file, the SDK first opens the path the way native will, for writing with truncation
+    /// (creating it and any missing parent directories), and returns `BadInput` if that fails:
+    /// Senzing 4.5.0 reports no status, so this is the only way to report an unusable path. The
+    /// previous output is then kept. Native truncates the file anyway, so the check loses no data.
     ///
     /// **Flushing:** a file output is flushed when the output is replaced (any call to this method)
     /// or at process exit. On Senzing 4.5.0 `destroy()` does not flush it, so call
@@ -532,10 +542,11 @@ impl SzLogging {
         // SAFETY: param is null or a NUL-terminated path that outlives the call.
         unsafe { native::SzLogging_setDefaultOutput(output_type.cast_signed(), param) };
         // SZ-FUTURE(int SzLogging_setDefaultOutput): 4.5.0 returns void; a file that cannot be
-        // opened is caught by `check_log_file_writable` above instead. Native replaced the default
-        // sink, so a default callback is retired. (If native still fails after the pre-check, e.g.
-        // on an append-only file, it keeps the old sink; a retired default callback then stays
-        // silent until the next default is set.)
+        // opened is caught by `check_log_file_writable` above instead, which opens it in native's
+        // own mode. Native replaced the default sink, so a default callback is retired. Only a
+        // change to the file between the check and native's open can still make native fail and
+        // keep the old sink; a retired default callback then stays silent until the next default
+        // is set.
         let previous = sinks.state.default.take();
         drop(sinks);
         retire_default(previous);
@@ -569,6 +580,14 @@ impl SzLogging {
     ///
     /// Marks native logging as user-configured: from then on an init's `verbose_logging` no longer
     /// changes the default level or format.
+    ///
+    /// **Senzing 4.5.0, several logging threads:** give a default *callback* the
+    /// [`Bare`](SzLogFormat::Bare), [`Legacy`](SzLogFormat::Legacy) or [`Jsonl`](SzLogFormat::Jsonl)
+    /// format, not [`Default`](SzLogFormat::Default). Native's default callback sink has no lock
+    /// and the `Default` pattern formatter rewrites a cached timestamp on every record, so threads
+    /// logging at once race inside native (torn timestamps; formally undefined behavior). Registered
+    /// callbacks (native formats `Default` as the message only) and the stderr, stdout, file and
+    /// null outputs are not affected.
     ///
     /// # Examples
     ///
@@ -611,8 +630,9 @@ impl SzLogging {
     }
 
     /// Sets the default output's level (`SzLogging_setLogLevel`). Registered callbacks keep their
-    /// own levels. Safe at any time, from any thread, including inside a callback: the SDK
-    /// serializes it against its other logging calls (4.5.0 updates the sink list unlocked).
+    /// own levels. Safe at any time, from any thread, including inside a callback: native only
+    /// reads the sink list and sets atomic levels, and the SDK serializes it against its other
+    /// logging calls.
     ///
     /// Marks native logging as user-configured, like
     /// [`set_default_format`](Self::set_default_format).
@@ -894,9 +914,11 @@ fn path_to_c_string(path: &Path) -> SzResult<CString> {
 }
 
 /// Argument validation for a file output on Senzing 4.5.0, whose `SzLogging_setDefaultOutput`
-/// returns no status: opens `path` for append (creating it) the way native will, so a file native
-/// cannot open is reported as `BadInput` instead of an ERROR on the previous output. Missing parent
-/// directories are created first, as native (spdlog) does.
+/// returns no status: opens `path` in native's own mode (write, create, truncate:
+/// `basic_file_sink_mt(path, true)`), so a file native cannot open, including an append-only one,
+/// is reported as `BadInput` instead of an ERROR on the previous output. Native truncates the file
+/// right after, so truncating here loses nothing. Missing parent directories are created first, as
+/// native (spdlog) does.
 // SZ-FUTURE(int SzLogging_setDefaultOutput): remove once the status return lands.
 fn check_log_file_writable(path: &Path) -> SzResult<()> {
     let cannot_open = |e: std::io::Error| {
@@ -906,8 +928,9 @@ fn check_log_file_writable(path: &Path) -> SzResult<()> {
         std::fs::create_dir_all(parent).map_err(cannot_open)?;
     }
     std::fs::OpenOptions::new()
+        .write(true)
         .create(true)
-        .append(true)
+        .truncate(true)
         .open(path)
         .map(drop)
         .map_err(cannot_open)

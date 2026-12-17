@@ -851,52 +851,61 @@ fn test_default_callback_replaced_by_default_callback() {
     );
 }
 
-/// Native logs synchronously into a callback while the SDK holds its logging lock (here:
-/// `set_default_output` on an append-only file passes the SDK's append pre-check, then native's
-/// truncating open fails and logs an ERROR on the calling thread). The callback's
-/// `set_default_log_level` / `get_effective_log_level` must not self-deadlock.
+/// Clears `UF_APPEND` and removes the file on every path, panics included: an append-only file
+/// cannot be deleted.
+#[cfg(target_os = "macos")]
+struct AppendOnlyFile {
+    path: PathBuf,
+    c_path: CString,
+}
+
+#[cfg(target_os = "macos")]
+impl AppendOnlyFile {
+    fn create(name: &str) -> Self {
+        let path = scratch_dir().join(name);
+        std::fs::write(&path, b"").expect("create file");
+        let c_path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
+        let file = Self { path, c_path };
+        // SAFETY: a NUL-terminated path; the owner may set UF_APPEND (append-only).
+        let rc = unsafe { libc::chflags(file.c_path.as_ptr(), libc::UF_APPEND) };
+        assert_eq!(rc, 0, "chflags UF_APPEND");
+        file
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AppendOnlyFile {
+    fn drop(&mut self) {
+        // SAFETY: as in `create`; clears the flags so the file can be removed.
+        unsafe { libc::chflags(self.c_path.as_ptr(), 0) };
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// An append-only file passes an append-mode open but not native's truncating one. The SDK
+/// pre-checks in native's mode, so it returns `BadInput`, never reaches native, and the previous
+/// default (here a default callback) keeps receiving records. (The callback-under-lock re-entry
+/// case is covered by the `core::logging` unit test.)
 #[cfg(target_os = "macos")]
 #[test]
 #[serial]
-fn test_level_calls_from_callback_during_locked_call_do_not_deadlock() {
+fn test_default_output_append_only_file_is_bad_input_and_keeps_default() {
     let _reset = Reset::quiet();
-    let path = scratch_dir().join("append-only.log");
-    std::fs::write(&path, b"").expect("create file");
-    let c_path = CString::new(path.to_str().expect("UTF-8 temp path")).expect("no NUL");
-    // SAFETY: a NUL-terminated path; UF_APPEND makes the file append-only (owner may set it).
-    assert_eq!(
-        unsafe { libc::chflags(c_path.as_ptr(), libc::UF_APPEND) },
-        0
-    );
-
+    let file = AppendOnlyFile::create("append-only.log");
     let (tx, rx) = mpsc::channel();
-    let registration = SzLogging::register(SzLogLevel::Error, move |r| {
-        let level = SzLogging::set_default_log_level(SzLogLevel::Error)
-            .and_then(|()| SzLogging::get_effective_log_level());
-        let _ = tx.send((r.message().into_owned(), level));
+    SzLogging::set_default(SzLogLevel::Error, move |r| {
+        let _ = tx.send(r.message().into_owned());
     })
     .unwrap();
-    let (done_tx, done_rx) = mpsc::channel();
-    let target = path.clone();
-    thread::spawn(move || {
-        let _ = done_tx.send(SzLogging::set_default_output(SzLogOutput::file(target)));
-    });
-    let result = done_rx.recv_timeout(WAIT);
-    // SAFETY: as above; clears the flag so the file can be removed.
-    unsafe { libc::chflags(c_path.as_ptr(), 0) };
-    let _ = std::fs::remove_file(&path);
-    let Ok(result) = result else {
-        // The stuck thread holds the SDK's logging lock forever, so every later logging call
-        // (this test's drops included) would hang: fail loudly instead.
-        eprintln!("set_default_output self-deadlocked in a callback under the SDK logging lock");
-        std::process::abort();
-    };
-    result.expect("pre-check passes");
-    let (message, level) = rx.recv_timeout(WAIT).expect("native logged synchronously");
-    assert!(
-        message.contains("Failed to create file log sink"),
-        "{message}"
-    );
-    assert_eq!(level.expect("level calls succeed"), SzLogLevel::Error);
-    drop(registration);
+
+    let err = SzLogging::set_default_output(SzLogOutput::file(&file.path))
+        .expect_err("append-only file cannot be truncated");
+    assert!(err.is_bad_input(), "{err:?}");
+    assert!(err.to_string().contains("append-only.log"), "{err}");
+
+    emit_error("append-only-kept");
+    let message = rx
+        .recv_timeout(WAIT)
+        .expect("previous default still active");
+    assert!(message.contains("append-only-kept"), "{message}");
 }
