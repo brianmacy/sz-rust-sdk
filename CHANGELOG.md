@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **Logging is independent of the environment.** `SzLogging` is now a static interface (`pub enum SzLogging {}` with associated functions) instead of a trait reached through `SzEnvironment::get_logging()`: logging is process-global native state with one implementation (libSzLogging), so there is no logging object to create or keep alive, and no environment is needed to configure it. The environment uses whatever logging is configured. Removed with no shim: `SzEnvironment::get_logging`, the `SzLogging` and `SzLoggingExt` traits; the closure forms (`register`, `register_thread_local`, `capture_thread_logs`, `set_default`, `forward_to_log`) are associated functions beside the `*_callback` ones. The Senzing 4.5.0 usage rule is unchanged: change registrations, the default callback, output or format only before the first engine initialization or after `destroy()`. Migration: `env.get_logging()?.set_default_log_level(level)?` becomes `SzLogging::set_default_log_level(level)?`, and `logging.register(..)` becomes `SzLogging::register(..)`.
+
 ### Added
 
 - `SzEnvironmentCore::builder()` (`SzEnvironmentCoreBuilder`: `module_name`, `settings`, `verbose_logging`, `config_id`, `build`) — parity with `SzCoreEnvironment.newBuilder().configId(..)` in the Java/C#/Swift SDKs. With `config_id` set, the engine starts with `Sz_initWithConfigID` and the diagnostic with `SzDiagnostic_initWithConfigID` instead of the datastore default. `build()` returns the active singleton like `get_instance`, and returns `Configuration` if a requested config ID differs from the active environment's (use `reinitialize` to switch). `get_instance` is unchanged.

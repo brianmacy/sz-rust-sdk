@@ -28,7 +28,7 @@ hex = "0.4"
 # previously independently-vendored/maintained copies. Pinned to a full commit SHA; tag is a
 # human-readable marker only.
 sz-rust-sdk-ffi = { git = "https://github.com/brianmacy/sz-rust-sdk-ffi", rev = "f2f36719325d230abe09e4df1b87a5846183c5ac" } # v0.1.1 + logging module (#10)
-# Optional: `SzLoggingExt::forward_to_log` and `log::Level::try_from(SzLogLevel)` (feature `log`).
+# Optional: `SzLogging::forward_to_log` and `log::Level::try_from(SzLogLevel)` (feature `log`).
 log = { version = "0.4", optional = true }
 
 [features]
