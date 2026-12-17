@@ -16,12 +16,6 @@ use sz_rust_sdk::prelude::*;
 /// Long enough for an environment destroy; a hang never finishes.
 const HANG_GUARD: Duration = Duration::from_secs(30);
 
-fn logging() -> Box<dyn SzLogging> {
-    SzEnvironmentCore::new("sz-reentry-test", "{}")
-        .and_then(|env| env.get_logging())
-        .expect("get_logging")
-}
-
 /// Runs `work` on its own thread and fails the test if it has not finished within [`HANG_GUARD`].
 fn without_hang<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
@@ -47,22 +41,19 @@ fn destroy_from_log_callback_during_init_is_close_in_call() {
         let (sink, armed) = (Arc::clone(&seen), Arc::clone(&initializer));
         // Not destroyed, so `destroy()` goes past its already-destroyed shortcut.
         let other = SzEnvironmentCore::new("sz-reentry-other", "{}").expect("new");
-        let registration = logging()
-            .register(SzLogLevel::Trace, move |_record| {
-                if *armed.lock().unwrap() != Some(thread::current().id()) {
-                    return;
-                }
-                let mut slot = sink.lock().unwrap();
-                if slot.is_none() {
-                    *slot = Some(other.destroy());
-                }
-            })
-            .expect("register");
+        let registration = SzLogging::register(SzLogLevel::Trace, move |_record| {
+            if *armed.lock().unwrap() != Some(thread::current().id()) {
+                return;
+            }
+            let mut slot = sink.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(other.destroy());
+            }
+        })
+        .expect("register");
         // Configuring the default level first makes native keep it (init would otherwise set ERROR),
         // so the init below logs at TRACE.
-        logging()
-            .set_default_log_level(SzLogLevel::Trace)
-            .expect("level");
+        SzLogging::set_default_log_level(SzLogLevel::Trace).expect("level");
         *initializer.lock().unwrap() = Some(thread::current().id());
         let env = ExampleEnvironment::initialize("sz-reentry-destroy").expect("initialize");
         *initializer.lock().unwrap() = None;
@@ -84,22 +75,19 @@ fn get_instance_from_log_callback_during_init_is_close_in_call() {
         let seen: Seen = Arc::default();
         let initializer: Arc<Mutex<Option<thread::ThreadId>>> = Arc::default();
         let (sink, armed) = (Arc::clone(&seen), Arc::clone(&initializer));
-        let registration = logging()
-            .register(SzLogLevel::Trace, move |_record| {
-                if *armed.lock().unwrap() != Some(thread::current().id()) {
-                    return;
-                }
-                let mut slot = sink.lock().unwrap();
-                if slot.is_none() {
-                    *slot = Some(SzEnvironmentCore::get_existing_instance().map(drop));
-                }
-            })
-            .expect("register");
+        let registration = SzLogging::register(SzLogLevel::Trace, move |_record| {
+            if *armed.lock().unwrap() != Some(thread::current().id()) {
+                return;
+            }
+            let mut slot = sink.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(SzEnvironmentCore::get_existing_instance().map(drop));
+            }
+        })
+        .expect("register");
         // Configuring the default level first makes native keep it (init would otherwise set ERROR),
         // so the init below logs at TRACE.
-        logging()
-            .set_default_log_level(SzLogLevel::Trace)
-            .expect("level");
+        SzLogging::set_default_log_level(SzLogLevel::Trace).expect("level");
         *initializer.lock().unwrap() = Some(thread::current().id());
         let env = ExampleEnvironment::initialize("sz-reentry-init").expect("initialize");
         *initializer.lock().unwrap() = None;

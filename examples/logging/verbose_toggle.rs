@@ -47,18 +47,16 @@ fn main() -> SzResult<()> {
 
     let env = ExampleEnvironment::initialize("logging-verbose-toggle")?;
     let session = ExampleEnvironment::open_session(&env, "logging-verbose-toggle")?;
-    let logging: Arc<dyn SzLogging> = Arc::from(env.get_logging()?);
 
     // The default output is our callback, so set_default_log_level controls what it receives.
     let delivered = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&delivered);
-    logging.set_default(SzLogLevel::Error, move |_record| {
+    SzLogging::set_default(SzLogLevel::Error, move |_record| {
         counter.fetch_add(1, Ordering::Relaxed);
     })?;
-    logging.set_default_log_level(SzLogLevel::Error)?;
+    SzLogging::set_default_log_level(SzLogLevel::Error)?;
 
     // Watcher thread: applies the flag. Never calls engine methods.
-    let watcher_logging = Arc::clone(&logging);
     let watcher = thread::spawn(move || {
         let mut applied = false;
         while !STOP.load(Ordering::SeqCst) {
@@ -69,7 +67,7 @@ fn main() -> SzResult<()> {
                 } else {
                     SzLogLevel::Error
                 };
-                if let Err(e) = watcher_logging.set_default_log_level(level) {
+                if let Err(e) = SzLogging::set_default_log_level(level) {
                     eprintln!("set_default_log_level failed: {e}");
                 }
                 applied = verbose;
@@ -81,14 +79,11 @@ fn main() -> SzResult<()> {
     let engine = session.get_engine()?;
     for (phase, verbose) in [("quiet", false), ("verbose", true), ("quiet again", false)] {
         request(verbose);
-        wait_for_level(
-            logging.as_ref(),
-            if verbose {
-                SzLogLevel::Trace
-            } else {
-                SzLogLevel::Error
-            },
-        );
+        wait_for_level(if verbose {
+            SzLogLevel::Trace
+        } else {
+            SzLogLevel::Error
+        });
         let before = delivered.load(Ordering::Relaxed);
         for i in 0..5 {
             let id = format!("{phase}-{i}");
@@ -105,10 +100,10 @@ fn main() -> SzResult<()> {
     drop(engine);
     ExampleEnvironment::cleanup(env)?;
 
-    logging.set_default_output(SzLogOutput::Stderr)?;
+    SzLogging::set_default_output(SzLogOutput::Stderr)?;
 
     // Per-callback toggling on a registration handle.
-    let registration = logging.register(SzLogLevel::Error, |r| eprintln!("{r}"))?;
+    let registration = SzLogging::register(SzLogLevel::Error, |r| eprintln!("{r}"))?;
     registration.set_level(SzLogLevel::Trace)?;
     println!("registration level is now {}", registration.level()?);
     drop(registration);
@@ -116,9 +111,9 @@ fn main() -> SzResult<()> {
 }
 
 /// Waits until the watcher has applied `level` (the effective level reads it back).
-fn wait_for_level(logging: &dyn SzLogging, level: SzLogLevel) {
+fn wait_for_level(level: SzLogLevel) {
     let start = Instant::now();
-    while logging.get_effective_log_level().ok() != Some(level)
+    while SzLogging::get_effective_log_level().ok() != Some(level)
         && start.elapsed() < Duration::from_secs(5)
     {
         thread::sleep(Duration::from_millis(10));

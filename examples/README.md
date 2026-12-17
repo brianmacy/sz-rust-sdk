@@ -98,7 +98,7 @@ Examples demonstrating record deletion and impact analysis.
 
 ### 📝 Logging
 
-Senzing's native log output through `SzLogging` (`env.get_logging()?`). Every logging call may be made at any
+Senzing's native log output through the static `SzLogging` interface (no environment or logging object needed). Every logging call may be made at any
 time, from any thread, including from inside a callback.
 
 | Example               | Description                                                                 | Run Command                                            |

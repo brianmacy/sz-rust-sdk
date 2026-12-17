@@ -1,4 +1,4 @@
-//! Core implementation of the `SzLogging` trait over the v5 libSzLogging API.
+//! [`SzLogging`]'s associated functions over the v5 libSzLogging API.
 //!
 //! Every method is at most one native call per native concept. There is no Rust-side registry,
 //! dispatch, cache or formatting: each registration passes its own [`CallbackSlot`] to native as
@@ -12,19 +12,14 @@
 use crate::error::{SzError, SzResult};
 use crate::ffi::logging as native;
 use crate::logging::{
-    SzLogCallback, SzLogCallbackOptions, SzLogFormat, SzLogLevel, SzLogOutput, SzLogRecord,
-    SzLogRegistration, check_status, level_from_native, status_error,
+    SzLogCallback, SzLogCallbackOptions, SzLogCapture, SzLogFormat, SzLogLevel, SzLogOutput,
+    SzLogRecord, SzLogRegistration, SzLogging, check_status, level_from_native, status_error,
 };
-use crate::traits::SzLogging;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Zero-sized: native holds every piece of logging state.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct SzLoggingCore;
 
 /// What native holds as one registration's `user_data`: the closure and whether it may still be
 /// called. `active` is cleared when the registration is dropped, so the closure is not called
@@ -156,8 +151,8 @@ pub(crate) fn callback_level(handle: NonNull<c_void>) -> SzResult<SzLogLevel> {
     level_from_native(value, "SzLogging_getCallbackLevel")
 }
 
-impl SzLoggingCore {
-    fn register(
+impl SzLogging {
+    fn register_scoped(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
         scope: u32,
@@ -190,25 +185,88 @@ impl SzLoggingCore {
     }
 }
 
-impl SzLogging for SzLoggingCore {
-    fn register_callback(
-        &self,
+impl SzLogging {
+    /// Registers a callback for messages from every thread.
+    ///
+    /// Uses `SzLogging_registerCallbackEx` (process scope, with the release hook). The returned
+    /// [`SzLogRegistration`] unregisters on drop. While it lives, native lowers the effective level
+    /// to `options.min_level` if needed.
+    ///
+    /// The callback must not call engine methods, and must not close or drop a session or destroy
+    /// the environment (see the [callback rules](crate::logging#callback-rules)).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let options = SzLogCallbackOptions::new(SzLogLevel::Warn).format(SzLogFormat::Jsonl);
+    /// let registration = SzLogging::register_callback(options, Box::new(|r| eprintln!("{r}")))?;
+    /// drop(registration); // unregistered; the closure has been dropped
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
+    pub fn register_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
-        Self::register(options, callback, native::SzLogScope_SZ_LOG_SCOPE_PROCESS)
+        Self::register_scoped(options, callback, native::SzLogScope_SZ_LOG_SCOPE_PROCESS)
     }
 
-    fn register_thread_local_callback(
-        &self,
+    /// Registers a callback for messages logged on the **calling OS thread** only
+    /// (`SzLogging_registerCallbackEx` with `SZ_LOG_SCOPE_THREAD`).
+    ///
+    /// The registration follows the OS thread: work the engine does on its own threads is not
+    /// delivered, and the registration stays registered after its thread exits while OS thread ids
+    /// can be reused, so drop it before the thread exits. While it lives, native lowers the
+    /// effective level process-wide to `options.min_level` if needed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let registration = SzLogging::register_thread_local_callback(
+    ///     SzLogLevel::Debug.into(),
+    ///     Box::new(|r| eprintln!("this thread: {r}")),
+    /// )?;
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
+    pub fn register_thread_local_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
-        Self::register(options, callback, native::SzLogScope_SZ_LOG_SCOPE_THREAD)
+        Self::register_scoped(options, callback, native::SzLogScope_SZ_LOG_SCOPE_THREAD)
     }
 
-    fn set_default_callback(
-        &self,
+    /// Makes `callback` the default output, at `options.min_level` and in `options.format`, in one
+    /// call (`SzLogging_setDefaultCallbackEx`).
+    ///
+    /// There is no handle: the callback stays until [`set_default_output`](Self::set_default_output)
+    /// or another `set_default_callback` replaces it; native then drops the replaced closure.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_callback(SzLogLevel::Info.into(), Box::new(|r| println!("{r}")))?;
+    /// SzLogging::set_default_output(SzLogOutput::Stderr)?; // replaces the callback
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn set_default_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<()> {
@@ -231,7 +289,33 @@ impl SzLogging for SzLoggingCore {
         check_status(status, "SzLogging_setDefaultCallbackEx")
     }
 
-    fn set_default_output(&self, output: SzLogOutput) -> SzResult<()> {
+    /// Sets the default output (`SzLogging_setDefaultOutput`). The default level and format are
+    /// kept. A file is created with any missing parent directories; [`SzLogOutput::file`] truncates
+    /// it and [`SzLogOutput::append_file`] keeps its content. If native cannot open the file it logs
+    /// an ERROR, keeps the previous output and this returns `BadInput`.
+    ///
+    /// **Flushing:** a file output is flushed when the output is replaced (any call to this
+    /// method), when the environment is destroyed, and at process exit.
+    ///
+    /// When registered callbacks are your only sink, set [`SzLogOutput::Null`] so messages are not
+    /// also written to stderr.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::BadInput` - [`SzLogOutput::Callback`] (get-only), an empty path, a path with a
+    ///   NUL byte, or a file native cannot open (the message names the path; the previous output is
+    ///   kept)
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn set_default_output(output: SzLogOutput) -> SzResult<()> {
         let (output_type, path) = match &output {
             SzLogOutput::Stderr => (native::SzLogOutputType_SZ_LOG_OUTPUT_STDERR, None),
             SzLogOutput::Stdout => (native::SzLogOutputType_SZ_LOG_OUTPUT_STDOUT, None),
@@ -264,7 +348,23 @@ impl SzLogging for SzLoggingCore {
         check_status(status, &operation)
     }
 
-    fn get_default_output(&self) -> SzResult<SzLogOutput> {
+    /// The current default output (`SzLogging_getDefaultOutput`), including a file's path and mode.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// if let SzLogOutput::File { path, append } = SzLogging::get_default_output()? {
+    ///     println!("logging to {} (append: {append})", path.display());
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn get_default_output() -> SzResult<SzLogOutput> {
         const OPERATION: &str = "SzLogging_getDefaultOutput";
         let mut required: usize = 0;
         // SAFETY: no buffer; native only writes `required`.
@@ -303,13 +403,45 @@ impl SzLogging for SzLoggingCore {
         }
     }
 
-    fn set_default_format(&self, format: SzLogFormat) -> SzResult<()> {
+    /// Sets the default output's format (`SzLogging_setDefaultFormatter`). Registered callbacks keep
+    /// their own format, and [`set_default_output`](Self::set_default_output) keeps this one.
+    ///
+    /// Marks native logging as user-configured: from then on environment initialization no longer
+    /// changes the default level or format.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_format(SzLogFormat::Jsonl)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn set_default_format(format: SzLogFormat) -> SzResult<()> {
         // SAFETY: plain value call with an in-range format.
         let status = unsafe { native::SzLogging_setDefaultFormatter(format.to_native()) };
         check_status(status, "SzLogging_setDefaultFormatter")
     }
 
-    fn get_default_format(&self) -> SzResult<SzLogFormat> {
+    /// The default output's format (`SzLogging_getDefaultFormatter`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// println!("default format: {}", SzLogging::get_default_format()?);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn get_default_format() -> SzResult<SzLogFormat> {
         const OPERATION: &str = "SzLogging_getDefaultFormatter";
         // SAFETY: plain value call.
         let value = unsafe { native::SzLogging_getDefaultFormatter() };
@@ -320,22 +452,252 @@ impl SzLogging for SzLoggingCore {
             .ok_or_else(|| SzError::unknown(format!("{OPERATION}: unexpected format {value}")))
     }
 
-    fn set_default_log_level(&self, level: SzLogLevel) -> SzResult<()> {
+    /// Sets the default output's level (`SzLogging_setLogLevel`). Registered callbacks keep their
+    /// own levels. Safe at any time, from any thread, including inside a callback.
+    ///
+    /// Marks native logging as user-configured, like
+    /// [`set_default_format`](Self::set_default_format).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_log_level(SzLogLevel::Warn)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn set_default_log_level(level: SzLogLevel) -> SzResult<()> {
         // SAFETY: plain value call with an in-range level.
         let status = unsafe { native::SzLogging_setLogLevel(level.to_native()) };
         check_status(status, "SzLogging_setLogLevel")
     }
 
-    fn get_default_log_level(&self) -> SzResult<SzLogLevel> {
+    /// The default output's level, exactly what [`set_default_log_level`](Self::set_default_log_level) set
+    /// (`SzLogging_getDefaultLogLevel`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let debugging = SzLogging::get_default_log_level()? <= SzLogLevel::Debug;
+    /// # let _ = debugging;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unrecoverable` - process exit in progress
+    pub fn get_default_log_level() -> SzResult<SzLogLevel> {
         // SAFETY: plain value call.
         let value = unsafe { native::SzLogging_getDefaultLogLevel() };
         level_from_native(value, "SzLogging_getDefaultLogLevel")
     }
 
-    fn get_effective_log_level(&self) -> SzResult<SzLogLevel> {
+    /// The effective level (`SzLogging_getLogLevel`): the minimum over the default output and every
+    /// registered callback. A message below it is not even formatted. Safe at any time.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_log_level(SzLogLevel::Error)?;
+    /// let registration = SzLogging::register(SzLogLevel::Debug, |_r| {})?;
+    /// assert_eq!(SzLogging::get_effective_log_level()?, SzLogLevel::Debug);
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unknown` - native returned a value outside `SzLogLevel`
+    pub fn get_effective_log_level() -> SzResult<SzLogLevel> {
         // SAFETY: plain value call.
         let value = unsafe { native::SzLogging_getLogLevel() };
         level_from_native(value, "SzLogging_getLogLevel")
+    }
+
+    /// [`register_callback`](SzLogging::register_callback) with a closure.
+    ///
+    /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
+    /// [`Bare`](SzLogFormat::Bare)).
+    ///
+    /// Bind the registration to a name: `let _ = SzLogging::register(..)` drops it, and so unregisters
+    /// the callback, immediately.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    /// use std::sync::mpsc;
+    ///
+    /// let (tx, rx) = mpsc::sync_channel(1024);
+    /// let registration = SzLogging::register(SzLogLevel::Info, move |r| {
+    ///     let _ = tx.try_send(r.to_entry()); // never block the logging thread
+    /// })?;
+    /// drop(registration); // the closure (and `tx`) is dropped, so `rx` ends
+    /// for entry in rx {
+    ///     println!("{} {}", entry.level, entry);
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_callback`](SzLogging::register_callback).
+    pub fn register<F>(
+        options: impl Into<SzLogCallbackOptions>,
+        callback: F,
+    ) -> SzResult<SzLogRegistration>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::register_callback(options.into(), Box::new(callback))
+    }
+
+    /// [`register_thread_local_callback`](SzLogging::register_thread_local_callback) with a closure.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let registration = SzLogging::register_thread_local(SzLogLevel::Trace, |r| eprintln!("{r}"))?;
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_thread_local_callback`](SzLogging::register_thread_local_callback).
+    pub fn register_thread_local<F>(
+        options: impl Into<SzLogCallbackOptions>,
+        callback: F,
+    ) -> SzResult<SzLogRegistration>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::register_thread_local_callback(options.into(), Box::new(callback))
+    }
+
+    /// Captures the records logged on the calling thread until [`SzLogCapture::finish`].
+    ///
+    /// One thread-local registration whose closure owns the buffer. Work the engine does on its own
+    /// threads is not captured.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// # let env = ExampleEnvironment::initialize("doctest_capture_thread_logs")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_capture_thread_logs")?;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let engine = session.get_engine()?;
+    /// let capture = SzLogging::capture_thread_logs(SzLogLevel::Debug)?;
+    /// engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
+    /// for entry in capture.finish() {
+    ///     println!("{} {}: {}", entry.level, entry.module, entry.message);
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_thread_local_callback`](SzLogging::register_thread_local_callback).
+    pub fn capture_thread_logs(options: impl Into<SzLogCallbackOptions>) -> SzResult<SzLogCapture> {
+        let entries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&entries);
+        let registration = Self::register_thread_local(options, move |r: &SzLogRecord<'_>| {
+            sink.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(r.to_entry());
+        })?;
+        Ok(SzLogCapture::new(registration, entries))
+    }
+
+    /// [`set_default_callback`](SzLogging::set_default_callback) with a closure.
+    ///
+    /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
+    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced, and
+    /// is dropped then.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default(SzLogLevel::Warn, |r| eprintln!("[{}] {r}", r.level()))?;
+    /// SzLogging::set_default_log_level(SzLogLevel::Debug)?; // the default callback's level
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`set_default_callback`](SzLogging::set_default_callback).
+    pub fn set_default<F>(options: impl Into<SzLogCallbackOptions>, callback: F) -> SzResult<()>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::set_default_callback(options.into(), Box::new(callback))
+    }
+
+    /// Forwards Senzing's log records at `min_level` and above to the [`log`] crate. Requires the
+    /// `log` cargo feature.
+    ///
+    /// Registers one process-wide callback ([`register`](Self::register), format
+    /// [`Bare`](SzLogFormat::Bare)) that calls `log::log!` for each record:
+    ///
+    /// - **target** `senzing::<module>`, for example `senzing::szstatic`, so `RUST_LOG=senzing=info`
+    ///   (or a per-module filter) selects Senzing's records;
+    /// - **level** via `log::Level::try_from` ([`Critical`](SzLogLevel::Critical) becomes
+    ///   `log::Level::Error`);
+    /// - **message** the record's message text.
+    ///
+    /// Records above `log::max_level()` are skipped before any formatting. Keep the returned
+    /// registration for as long as records should be forwarded (`let _ = ..` drops it at once), and
+    /// set the default output to [`SzLogOutput::Null`] when this callback is your only sink, or
+    /// every message is also written to stderr. Install the `log` logger first.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// # let env = ExampleEnvironment::initialize("doctest_forward_to_log")?;
+    /// # let session = ExampleEnvironment::open_session(&env, "doctest_forward_to_log")?;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// // install a `log` implementation first (env_logger, tracing-log, ...)
+    /// SzLogging::set_default_output(SzLogOutput::Null)?; // the `log` backend is the only sink
+    /// let forwarding = SzLogging::forward_to_log(SzLogLevel::Info)?;
+    /// let engine = session.get_engine()?; // initialization is logged through `log`
+    /// // ... use the engine ...
+    /// drop(engine);
+    /// env.destroy()?;
+    /// drop(forwarding);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_callback`](SzLogging::register_callback).
+    #[cfg(feature = "log")]
+    pub fn forward_to_log(min_level: SzLogLevel) -> SzResult<SzLogRegistration> {
+        let options = SzLogCallbackOptions::new(min_level).format(SzLogFormat::Bare);
+        Self::register(options, |record: &SzLogRecord<'_>| {
+            let Ok(level) = log::Level::try_from(record.level()) else {
+                return;
+            };
+            if level <= log::max_level() {
+                let target = format!("senzing::{}", record.module());
+                log::log!(target: &target, level, "{}", record.message());
+            }
+        })
     }
 }
 

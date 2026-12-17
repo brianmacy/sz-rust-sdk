@@ -520,9 +520,8 @@ mod tests {
         let session =
             ExampleEnvironment::open_session_with_data_sources(&env, repository, &["TEST"])?;
         let engine = session.get_engine()?;
-        let logging = env.get_logging()?;
-        let previous = logging.get_default_log_level()?;
-        logging.set_default_log_level(SzLogLevel::Trace)?;
+        let previous = SzLogging::get_default_log_level()?;
+        SzLogging::set_default_log_level(SzLogLevel::Trace)?;
         let cache = SzSessionCache::new(
             Arc::clone(&env),
             |_: &str| {
@@ -540,7 +539,7 @@ mod tests {
             let holder = scope.spawn(|| -> SzResult<()> {
                 let held = Mutex::new(Some((held_tx, release_rx)));
                 let registration =
-                    logging.register_thread_local(SzLogLevel::Trace, move |_record| {
+                    SzLogging::register_thread_local(SzLogLevel::Trace, move |_record| {
                         if let Some((held, release)) = held.lock().unwrap().take() {
                             let _ = held.send(());
                             let _ = release.recv_timeout(HOLD_LIMIT);
@@ -575,7 +574,7 @@ mod tests {
             release_tx.send(()).expect("release the held call");
             holder.join().expect("holder thread")
         })?;
-        logging.set_default_log_level(previous)?;
+        SzLogging::set_default_log_level(previous)?;
 
         assert_eq!(
             cache.trim_idle()?,

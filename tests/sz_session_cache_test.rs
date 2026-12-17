@@ -152,25 +152,20 @@ fn engine_of(
 
 /// Runs `body` while a call on `engine` (an `add_record`) is held in flight on another thread,
 /// inside that thread's own log callback; then releases the call and waits for it.
-fn with_call_held<T>(
-    env: &SzEnvironmentCore,
-    engine: &dyn SzEngine,
-    body: impl FnOnce() -> SzResult<T>,
-) -> SzResult<T> {
+fn with_call_held<T>(engine: &dyn SzEngine, body: impl FnOnce() -> SzResult<T>) -> SzResult<T> {
     let hold_limit = Duration::from_secs(number("hold_limit_secs")?);
     let probe = data()?["probe_record"].to_string();
     let (data_source, record_id) = (text("probe_data_source")?, text("probe_record_id")?);
-    let logging = env.get_logging()?;
-    let previous = logging.get_default_log_level()?;
-    logging.set_default_output(SzLogOutput::Null)?;
-    logging.set_default_log_level(SzLogLevel::Trace)?;
+    let previous = SzLogging::get_default_log_level()?;
+    SzLogging::set_default_output(SzLogOutput::Null)?;
+    SzLogging::set_default_log_level(SzLogLevel::Trace)?;
 
     let (held_tx, held_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let outcome = thread::scope(|scope| -> SzResult<T> {
         let holder = scope.spawn(|| -> SzResult<()> {
             let held = Mutex::new(Some((held_tx, release_rx)));
-            let registration = logging.register_thread_local(SzLogLevel::Trace, move |_| {
+            let registration = SzLogging::register_thread_local(SzLogLevel::Trace, move |_| {
                 if let Some((held, release)) = held.lock().unwrap().take() {
                     let _ = held.send(());
                     let _ = release.recv_timeout(hold_limit);
@@ -189,8 +184,8 @@ fn with_call_held<T>(
         holder.join().expect("holder thread")?;
         outcome
     });
-    logging.set_default_log_level(previous)?;
-    logging.set_default_output(SzLogOutput::Stderr)?;
+    SzLogging::set_default_log_level(previous)?;
+    SzLogging::set_default_output(SzLogOutput::Stderr)?;
     outcome
 }
 
@@ -288,7 +283,7 @@ fn a_session_in_a_call_is_busy() -> SzResult<()> {
     let (cache, _) = cache(&env, NEVER_IDLE);
     let engine_a = engine_of(&env, &cache, &a)?;
 
-    with_call_held(&env, engine_a.as_ref(), || {
+    with_call_held(engine_a.as_ref(), || {
         let held_b = cache.get(&b)?;
         let refused = cache.get(&c);
         assert!(
@@ -318,7 +313,7 @@ fn retired_repository_fails_fast() -> SzResult<()> {
     let (cache, opens) = cache(&env, Duration::ZERO);
     let engine_a = engine_of(&env, &cache, &a)?;
 
-    with_call_held(&env, engine_a.as_ref(), || {
+    with_call_held(engine_a.as_ref(), || {
         cache.invalidate(&a)?; // in a call: shed, not closed
         assert!(!cache.contains(&a));
 

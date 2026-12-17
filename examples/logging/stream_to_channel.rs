@@ -15,14 +15,13 @@ use sz_rust_sdk::prelude::*;
 fn main() -> SzResult<()> {
     let env = ExampleEnvironment::initialize("logging-stream-to-channel")?;
     let session = ExampleEnvironment::open_session(&env, "logging-stream-to-channel")?;
-    let logging = env.get_logging()?;
 
     let (tx, rx) = mpsc::sync_channel::<String>(1024);
     let dropped = Arc::new(AtomicUsize::new(0));
     let drops = Arc::clone(&dropped);
 
     let options = SzLogCallbackOptions::new(SzLogLevel::Debug).format(SzLogFormat::Jsonl);
-    let registration = logging.register(options, move |record| {
+    let registration = SzLogging::register(options, move |record| {
         if tx.try_send(record.message().into_owned()).is_err() {
             drops.fetch_add(1, Ordering::Relaxed);
         }

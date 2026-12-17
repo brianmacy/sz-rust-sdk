@@ -14,7 +14,9 @@
 //! - [`SzConfigManager`] - Configuration lifecycle management
 //! - [`SzDiagnostic`] - System diagnostics and monitoring
 //! - [`SzProduct`] - Version and license information
-//! - [`SzLogging`] - Native logging callbacks, levels and default output (see [`logging`])
+//!
+//! Logging is not a trait: [`SzLogging`] is a static interface over native logging, independent of
+//! the environment (see [`logging`]).
 //!
 //! ## Usage
 //!

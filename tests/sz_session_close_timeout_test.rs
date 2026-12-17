@@ -26,9 +26,8 @@ fn a_timed_out_close_returns_the_session_for_a_retry() -> SzResult<()> {
     let session =
         ExampleEnvironment::open_session_with_data_sources(&env, "sz_close_timeout", &["TEST"])?;
     let engine = session.get_engine()?;
-    let logging = env.get_logging()?;
-    let previous = logging.get_default_log_level()?;
-    logging.set_default_log_level(SzLogLevel::Trace)?;
+    let previous = SzLogging::get_default_log_level()?;
+    SzLogging::set_default_log_level(SzLogLevel::Trace)?;
 
     let (held_tx, held_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -37,7 +36,7 @@ fn a_timed_out_close_returns_the_session_for_a_retry() -> SzResult<()> {
         let holder = scope.spawn(|| -> SzResult<()> {
             let held = std::sync::Mutex::new(Some((held_tx, release_rx)));
             let registration =
-                logging.register_thread_local(SzLogLevel::Trace, move |_record| {
+                SzLogging::register_thread_local(SzLogLevel::Trace, move |_record| {
                     if let Some((held, release)) = held.lock().unwrap().take() {
                         let _ = held.send(());
                         let _ = release.recv_timeout(HOLD_LIMIT);
@@ -68,7 +67,7 @@ fn a_timed_out_close_returns_the_session_for_a_retry() -> SzResult<()> {
         holder.join().expect("holder thread")?;
         Ok(session.close())
     })?;
-    logging.set_default_log_level(previous)?;
+    SzLogging::set_default_log_level(previous)?;
 
     assert!(
         retried.is_ok(),

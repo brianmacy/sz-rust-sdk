@@ -10,11 +10,10 @@ fn main() -> SzResult<()> {
     let path = std::env::temp_dir().join("senzing-default-output.jsonl");
     let env = ExampleEnvironment::initialize("logging-jsonl-file")?;
     let session = ExampleEnvironment::open_session(&env, "logging-jsonl-file")?;
-    let logging = env.get_logging()?;
 
-    logging.set_default_output(SzLogOutput::file(&path))?;
-    logging.set_default_format(SzLogFormat::Jsonl)?;
-    logging.set_default_log_level(SzLogLevel::Debug)?;
+    SzLogging::set_default_output(SzLogOutput::file(&path))?;
+    SzLogging::set_default_format(SzLogFormat::Jsonl)?;
+    SzLogging::set_default_log_level(SzLogLevel::Debug)?;
 
     let engine = session.get_engine()?;
     engine.add_record("TEST", "JSONL_1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
@@ -22,9 +21,9 @@ fn main() -> SzResult<()> {
     ExampleEnvironment::cleanup(env)?;
 
     // Restore stderr (closes the file) and the LEGACY format.
-    logging.set_default_output(SzLogOutput::Stderr)?;
-    logging.set_default_format(SzLogFormat::Legacy)?;
-    logging.set_default_log_level(SzLogLevel::Error)?;
+    SzLogging::set_default_output(SzLogOutput::Stderr)?;
+    SzLogging::set_default_format(SzLogFormat::Legacy)?;
+    SzLogging::set_default_log_level(SzLogLevel::Error)?;
 
     let text = std::fs::read_to_string(&path).map_err(|e| SzError::bad_input(e.to_string()))?;
     let mut lines = 0;
