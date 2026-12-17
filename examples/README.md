@@ -97,7 +97,7 @@ Examples demonstrating record deletion and impact analysis.
 
 ### 📝 Logging
 
-Senzing's native log output through `SzLogging` (`env.get_logging()?`). On Senzing 4.5.0, change outputs and
+Senzing's native log output through `SzLogging`, a static interface (`SzLogging::register(..)`; no environment needed). On Senzing 4.5.0, change outputs and
 registrations only while no engine threads are running (before the first engine init or after `destroy()`); the
 log level can change at any time.
 

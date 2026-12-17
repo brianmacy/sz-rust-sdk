@@ -460,50 +460,51 @@ fn log_error(err: &(dyn std::error::Error + 'static)) {
 
 ## Logging
 
-`env.get_logging()?` returns an `SzLogging` over Senzing's native logger (libSzLogging). All
-logging state is native and process-global: each registration is one native registration, and
-the returned `SzLogRegistration` unregisters when dropped.
+`SzLogging` is a static interface over Senzing's native logger (libSzLogging): no environment,
+no logging object, nothing to keep alive. All logging state is native and process-global; the
+environment uses whatever logging is configured. Each registration is one native registration,
+and the returned `SzLogRegistration` unregisters when dropped.
 
 ```rust
 use sz_rust_sdk::prelude::*;
 
-let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::get_instance(..)
-let logging = env.get_logging()?;
-let registration = logging.register(SzLogLevel::Info, |record| {
+let registration = SzLogging::register(SzLogLevel::Info, |record| {
     println!("[{}] {} {}", record.level(), record.module(), record); // Bare: message text only
 })?;                                  // register BEFORE the engine is initialized (4.5.0)
+let env = ExampleEnvironment::initialize("my-app")?; // or SzEnvironmentCore::get_instance(..)
 let engine = env.get_engine()?;       // initialization is logged to the callback
 // ... work ...
 drop(engine);
 env.destroy()?;
 drop(registration);                   // unregister AFTER destroy (4.5.0)
 
-logging.set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
-logging.set_default_format(SzLogFormat::Jsonl)?; // after the output on 4.5.0
-logging.set_default_log_level(SzLogLevel::Warn)?;           // safe at any time
+SzLogging::set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
+SzLogging::set_default_format(SzLogFormat::Jsonl)?; // after the output on 4.5.0
+SzLogging::set_default_log_level(SzLogLevel::Warn)?; // safe at any time
 ```
 
 **Senzing 4.5.0 usage rule: change registrations, the default callback, output or format only
 while no engine threads are running — before the first engine initialization (`get_engine()` /
 `get_diagnostic()`) or after `destroy()`.** `set_default_log_level` / `get_effective_log_level`
 are safe at any time. Joining your own threads is not enough (Senzing's lock-watcher thread logs
-once the engine is initialized). The SDK does not enforce the rule; the full concurrency
-guarantees need the GDEV-4960 native fix.
+once the engine is initialized). `SzLogging` needs no environment, but the rule follows engine
+threads, so it still applies. The SDK does not enforce the rule; the full concurrency guarantees
+need the GDEV-4960 native fix.
 
 **Recipes**
 
 | Goal | Call |
 |---|---|
-| Silence Senzing | `logging.set_default_output(SzLogOutput::Null)?` |
-| Verbose for debugging | `logging.set_default_log_level(SzLogLevel::Trace)?` (any time) |
-| JSONL to a file | `set_default_output(SzLogOutput::file(path))?` then `set_default_format(SzLogFormat::Jsonl)?` |
-| Forward to the `log` crate | feature `log`: `let fwd = logging.forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
-| Callbacks as the only sink | `set_default_output(SzLogOutput::Null)?`, then `register(..)` / `forward_to_log(..)` |
+| Silence Senzing | `SzLogging::set_default_output(SzLogOutput::Null)?` |
+| Verbose for debugging | `SzLogging::set_default_log_level(SzLogLevel::Trace)?` (any time) |
+| JSONL to a file | `SzLogging::set_default_output(SzLogOutput::file(path))?` then `SzLogging::set_default_format(SzLogFormat::Jsonl)?` |
+| Forward to the `log` crate | feature `log`: `let fwd = SzLogging::forward_to_log(SzLogLevel::Info)?;` (target `senzing::<module>`) |
+| Callbacks as the only sink | `SzLogging::set_default_output(SzLogOutput::Null)?`, then `SzLogging::register(..)` / `SzLogging::forward_to_log(..)` |
 
-**Registrations:** bind them to a name — `let _ = logging.register(..)` drops (unregisters) it
+**Registrations:** bind them to a name — `let _ = SzLogging::register(..)` drops (unregisters) it
 immediately. `SzLogCallbackOptions::new(level)` (and a bare `SzLogLevel`) uses the `Bare` format:
 the record carries level and module, so the message has no prefix. `set_default(level, closure)`
-makes a closure the default output.
+(`SzLogging::set_default`) makes a closure the default output.
 
 **Flushing:** a file default output is flushed when the output is replaced or at process exit. On
 Senzing 4.5.0 `destroy()` does not flush it: call `set_default_output(..)` after `destroy()` before

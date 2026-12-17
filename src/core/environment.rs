@@ -734,12 +734,6 @@ impl SzEnvironment for SzEnvironmentCore {
         self.is_destroyed.load(Ordering::Relaxed)
     }
 
-    fn get_logging(&self) -> SzResult<Box<dyn crate::traits::SzLogging>> {
-        // No destroyed check: logging is process-global native state that needs no engine
-        // initialization, and the 4.5.0 usage rule changes it after destroy.
-        Ok(Box::new(crate::core::logging::SzLoggingCore))
-    }
-
     fn reinitialize(&self, config_id: ConfigId) -> SzResult<()> {
         if self.is_destroyed() {
             return Err(SzError::unrecoverable("Environment has been destroyed"));
@@ -897,30 +891,6 @@ impl Drop for SzEnvironmentCore {
             self.is_destroyed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-    }
-}
-
-#[cfg(test)]
-mod logging_tests {
-    use super::*;
-
-    #[test]
-    fn test_get_logging_needs_no_native_init() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
-        assert!(env.get_logging().is_ok());
-        assert!(
-            !env.engine_init.once.is_completed(),
-            "get_logging must not init"
-        );
-    }
-
-    #[test]
-    fn test_get_logging_on_destroyed_environment() {
-        let env = SzEnvironmentCore::new("logging-unit", "{}", false).unwrap();
-        env.is_destroyed.store(true, Ordering::Relaxed);
-        // Unlike the component getters: the 4.5.0 usage rule changes logging after destroy.
-        assert!(env.get_product().is_err(), "component getters refuse");
-        assert!(env.get_logging().is_ok(), "get_logging works after destroy");
     }
 }
 

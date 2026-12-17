@@ -110,7 +110,7 @@ fn get_environment() -> SzResult<std::sync::Arc<SzEnvironmentCore>> {
 
 ### Logging (1 snippet)
 
-- `log_callback.rs` - Receive Senzing log records in a closure (`SzLoggingExt::register`)
+- `log_callback.rs` - Receive Senzing log records in a closure (`SzLogging::register`)
 
 ### Redo (4 snippets)
 

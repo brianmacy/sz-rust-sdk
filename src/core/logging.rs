@@ -1,6 +1,6 @@
-//! Core implementation of the `SzLogging` trait over the Senzing 4.5.0 libSzLogging API.
+//! [`SzLogging`]'s associated functions over the Senzing 4.5.0 libSzLogging API.
 //!
-//! Every method is at most one native call per native concept. There is no Rust-side registry,
+//! Every function is at most one native call per native concept. There is no Rust-side registry,
 //! dispatch, cache or formatting: each registration passes its own [`CallbackSlot`] to native as
 //! `user_data`, with [`on_log`] as the entry point.
 //!
@@ -14,20 +14,15 @@
 use crate::error::{SzError, SzResult};
 use crate::ffi::logging as native;
 use crate::logging::{
-    SzLogCallback, SzLogCallbackOptions, SzLogFormat, SzLogLevel, SzLogOutput, SzLogRecord,
-    SzLogRegistration, level_from_native, requires_newer_senzing,
+    SzLogCallback, SzLogCallbackOptions, SzLogCapture, SzLogFormat, SzLogLevel, SzLogOutput,
+    SzLogRecord, SzLogRegistration, SzLogging, level_from_native, requires_newer_senzing,
 };
-use crate::traits::SzLogging;
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Zero-sized: native holds every piece of logging state.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct SzLoggingCore;
 
 /// What native holds as one registration's `user_data`: the closure and whether it may still be
 /// called. `active` is cleared when the registration is dropped inside a callback, where the native
@@ -167,8 +162,9 @@ pub(crate) unsafe fn unregister(handle: NonNull<c_void>, slot: NonNull<CallbackS
     }
 }
 
-impl SzLoggingCore {
-    fn register(
+impl SzLogging {
+    /// One process-wide native registration (`SzLogging_registerCallbackWithFormat`).
+    fn register_process(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
@@ -196,19 +192,69 @@ impl SzLoggingCore {
             }
         }
     }
-}
 
-impl SzLogging for SzLoggingCore {
-    fn register_callback(
-        &self,
+    /// Registers a callback for messages from every thread.
+    ///
+    /// Uses `SzLogging_registerCallbackWithFormat`. The returned [`SzLogRegistration`] unregisters
+    /// on drop. While it lives, native lowers the effective level to `options.min_level` if needed.
+    ///
+    /// On Senzing 4.5.0, register before the first engine initialization or after `destroy()`
+    /// (the [usage rule](crate::logging#the-senzing-450-usage-rule)).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let options = SzLogCallbackOptions::new(SzLogLevel::Warn).format(SzLogFormat::Jsonl);
+    /// let registration = SzLogging::register_callback(options, Box::new(|r| eprintln!("{r}")))?;
+    /// drop(registration); // unregistered; the closure has been dropped
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
+    /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
+    pub fn register_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
-        Self::register(options, callback)
+        Self::register_process(options, callback)
     }
 
-    fn register_thread_local_callback(
-        &self,
+    /// Registers a callback for messages logged on the **calling OS thread** only.
+    ///
+    /// **Requires Senzing >= 4.5.1 / 4.6.0.** Senzing 4.5.0 accepts a thread-local registration
+    /// but never delivers to it (fixed by GDEV-4960), so on 4.5.0 this returns
+    /// `SzError::Configuration` rather than registering a callback that never fires. Until then,
+    /// register a process-wide callback and group records by [`SzLogRecord::thread_hash`].
+    ///
+    /// The registration follows the OS thread: work the engine does on its own threads is not
+    /// delivered, and the registration stays registered after its thread exits while OS thread ids
+    /// can be reused, so drop it before the thread exits. While it lives, native lowers the
+    /// effective level process-wide to `options.min_level` if needed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// // Senzing >= 4.5.1 / 4.6.0; on 4.5.0 this returns SzError::Configuration.
+    /// let registration = SzLogging::register_thread_local_callback(
+    ///     SzLogLevel::Debug.into(),
+    ///     Box::new(|r| eprintln!("this thread: {r}")),
+    /// )?;
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - on Senzing 4.5.0 (thread-local delivery needs the GDEV-4960
+    ///   fix in Senzing >= 4.5.1 / 4.6.0)
+    /// * `SzError::Unrecoverable` - native refused the registration (process exit in progress)
+    pub fn register_thread_local_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<SzLogRegistration> {
@@ -222,8 +268,28 @@ impl SzLogging for SzLoggingCore {
         ))
     }
 
-    fn set_default_callback(
-        &self,
+    /// Makes `callback` the default output, at `options.min_level` and in `options.format`
+    /// (`SzLogging_setDefaultCallback`, then `SzLogging_setDefaultFormatter` for a format other than
+    /// `Legacy`).
+    ///
+    /// There is no handle: the callback stays until [`set_default_output`](Self::set_default_output)
+    /// or another `set_default_callback` replaces it. On Senzing 4.5.0 the replaced closure is
+    /// leaked (there is no release hook), so set a default callback once rather than repeatedly.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_callback(SzLogLevel::Info.into(), Box::new(|r| println!("{r}")))?;
+    /// SzLogging::set_default_output(SzLogOutput::Stderr)?; // replaces the callback
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
+    pub fn set_default_callback(
         options: SzLogCallbackOptions,
         callback: SzLogCallback,
     ) -> SzResult<()> {
@@ -249,7 +315,39 @@ impl SzLogging for SzLoggingCore {
         Ok(())
     }
 
-    fn set_default_output(&self, output: SzLogOutput) -> SzResult<()> {
+    /// Sets the default output (`SzLogging_setDefaultOutput`). The default level is kept. On
+    /// Senzing 4.5.0 the default format resets to `Legacy`, so call
+    /// [`set_default_format`](Self::set_default_format) **after** this.
+    ///
+    /// For a file, the SDK first opens the path for append (creating it and any missing parent
+    /// directories, as native does) and returns `BadInput` if that fails: Senzing 4.5.0 reports no
+    /// status, so this is the only way to report an unusable path. The previous output is kept.
+    ///
+    /// **Flushing:** a file output is flushed when the output is replaced (any call to this method)
+    /// or at process exit. On Senzing 4.5.0 `destroy()` does not flush it, so call
+    /// `set_default_output(..)` after `destroy()` before reading the file (Senzing >= 4.5.1 flushes
+    /// at destroy).
+    ///
+    /// When registered callbacks are your only sink, set [`SzLogOutput::Null`] so messages are not
+    /// also written to stderr.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_output(SzLogOutput::file("/var/log/senzing/sz.log"))?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::BadInput` - [`SzLogOutput::Callback`] (get-only), an empty path, a path with a
+    ///   NUL byte, or a file that cannot be opened for writing (the message names the path and the
+    ///   I/O error)
+    /// * `SzError::Configuration` - append mode ([`SzLogOutput::append_file`]), or called from inside
+    ///   a log callback (both need Senzing >= 4.5.1 / 4.6.0)
+    pub fn set_default_output(output: SzLogOutput) -> SzResult<()> {
         refuse_inside_callback("set_default_output")?;
         let (output_type, path) = match &output {
             SzLogOutput::Stderr => (native::SzLogOutputType_SZ_LOG_OUTPUT_STDERR, None),
@@ -286,12 +384,47 @@ impl SzLogging for SzLoggingCore {
         Ok(())
     }
 
-    fn get_default_output(&self) -> SzResult<SzLogOutput> {
+    /// The current default output (`SzLogging_getDefaultOutput`), including a file's path and mode.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// if let SzLogOutput::File { path, append } = SzLogging::get_default_output()? {
+    ///     println!("logging to {} (append: {append})", path.display());
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultOutput`)
+    pub fn get_default_output() -> SzResult<SzLogOutput> {
         // SZ-FUTURE(SzLogging_getDefaultOutput)
         Err(requires_newer_senzing("SzLogging_getDefaultOutput"))
     }
 
-    fn set_default_format(&self, format: SzLogFormat) -> SzResult<()> {
+    /// Sets the default output's format (`SzLogging_setDefaultFormatter`). Registered callbacks keep
+    /// their own format. On Senzing 4.5.0, [`set_default_output`](Self::set_default_output) resets
+    /// it to `Legacy`, so set the output first.
+    ///
+    /// Marks native logging as user-configured: from then on an init's `verbose_logging` no longer
+    /// changes the default level or format.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_format(SzLogFormat::Jsonl)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - called from inside a log callback (needs Senzing >= 4.5.1 / 4.6.0)
+    pub fn set_default_format(format: SzLogFormat) -> SzResult<()> {
         refuse_inside_callback("set_default_format")?;
         // SAFETY: plain value call with an in-range format.
         unsafe { native::SzLogging_setDefaultFormatter(format.to_native()) };
@@ -299,27 +432,277 @@ impl SzLogging for SzLoggingCore {
         Ok(())
     }
 
-    fn get_default_format(&self) -> SzResult<SzLogFormat> {
+    /// The default output's format (`SzLogging_getDefaultFormatter`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// println!("default format: {}", SzLogging::get_default_format()?);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultFormatter`)
+    pub fn get_default_format() -> SzResult<SzLogFormat> {
         // SZ-FUTURE(SzLogging_getDefaultFormatter)
         Err(requires_newer_senzing("SzLogging_getDefaultFormatter"))
     }
 
-    fn set_default_log_level(&self, level: SzLogLevel) -> SzResult<()> {
+    /// Sets the default output's level (`SzLogging_setLogLevel`). Registered callbacks keep their
+    /// own levels. Safe at any time, from any thread, including inside a callback.
+    ///
+    /// Marks native logging as user-configured, like
+    /// [`set_default_format`](Self::set_default_format).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_log_level(SzLogLevel::Warn)?;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// None on Senzing 4.5.0 (the native call returns no status).
+    pub fn set_default_log_level(level: SzLogLevel) -> SzResult<()> {
         // SAFETY: plain value call with an in-range level. Safe at any time, also in a callback.
         unsafe { native::SzLogging_setLogLevel(level.to_native()) };
         // SZ-FUTURE(int SzLogging_setLogLevel): status return.
         Ok(())
     }
 
-    fn get_default_log_level(&self) -> SzResult<SzLogLevel> {
+    /// The default output's level, exactly what [`set_default_log_level`](Self::set_default_log_level) set
+    /// (`SzLogging_getDefaultLogLevel`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let verbose = SzLogging::get_default_log_level()? <= SzLogLevel::Debug;
+    /// # let _ = verbose;
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Configuration` - requires Senzing >= 4.5.1 / 4.6.0 (`SzLogging_getDefaultLogLevel`)
+    pub fn get_default_log_level() -> SzResult<SzLogLevel> {
         // SZ-FUTURE(SzLogging_getDefaultLogLevel)
         Err(requires_newer_senzing("SzLogging_getDefaultLogLevel"))
     }
 
-    fn get_effective_log_level(&self) -> SzResult<SzLogLevel> {
+    /// The effective level (`SzLogging_getLogLevel`): the minimum over the default output and every
+    /// registered callback. A message below it is not even formatted. Safe at any time.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default_log_level(SzLogLevel::Error)?;
+    /// let registration = SzLogging::register(SzLogLevel::Debug, |_r| {})?;
+    /// assert_eq!(SzLogging::get_effective_log_level()?, SzLogLevel::Debug);
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * `SzError::Unknown` - native returned a value outside `SzLogLevel`
+    pub fn get_effective_log_level() -> SzResult<SzLogLevel> {
         // SAFETY: plain value call.
         let value = unsafe { native::SzLogging_getLogLevel() };
         level_from_native(value, "SzLogging_getLogLevel")
+    }
+
+    /// [`register_callback`](Self::register_callback) with a closure.
+    ///
+    /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
+    /// [`Bare`](SzLogFormat::Bare)).
+    ///
+    /// Bind the registration to a name: `let _ = SzLogging::register(..)` drops it, and so
+    /// unregisters the callback, immediately.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    /// use std::sync::mpsc;
+    ///
+    /// let (tx, rx) = mpsc::sync_channel(1024);
+    /// let registration = SzLogging::register(SzLogLevel::Info, move |r| {
+    ///     let _ = tx.try_send(r.to_entry()); // never block the logging thread
+    /// })?;
+    /// drop(registration); // the closure (and `tx`) is dropped, so `rx` ends
+    /// for entry in rx {
+    ///     println!("{} {}", entry.level, entry);
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_callback`](Self::register_callback).
+    pub fn register<F>(
+        options: impl Into<SzLogCallbackOptions>,
+        callback: F,
+    ) -> SzResult<SzLogRegistration>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::register_callback(options.into(), Box::new(callback))
+    }
+
+    /// [`register_thread_local_callback`](Self::register_thread_local_callback) with a closure.
+    ///
+    /// **Requires Senzing >= 4.5.1 / 4.6.0**; returns `SzError::Configuration` on 4.5.0.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// // Senzing >= 4.5.1 / 4.6.0; on 4.5.0 this returns SzError::Configuration.
+    /// let registration = SzLogging::register_thread_local(SzLogLevel::Trace, |r| eprintln!("{r}"))?;
+    /// # drop(registration);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_thread_local_callback`](Self::register_thread_local_callback).
+    pub fn register_thread_local<F>(
+        options: impl Into<SzLogCallbackOptions>,
+        callback: F,
+    ) -> SzResult<SzLogRegistration>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::register_thread_local_callback(options.into(), Box::new(callback))
+    }
+
+    /// Captures the records logged on the calling thread until [`SzLogCapture::finish`].
+    ///
+    /// One thread-local registration whose closure owns the buffer. **Requires Senzing >= 4.5.1 /
+    /// 4.6.0** (thread-local delivery, GDEV-4960); returns `SzError::Configuration` on 4.5.0.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use sz_rust_sdk::helpers::ExampleEnvironment;
+    /// # let env = ExampleEnvironment::initialize("doctest_capture_thread_logs")?;
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// let engine = env.get_engine()?;
+    /// match SzLogging::capture_thread_logs(SzLogLevel::Debug) {
+    ///     Ok(capture) => {
+    ///         engine.add_record("TEST", "1", r#"{"NAME_FULL": "Robert Smith"}"#, None)?;
+    ///         for entry in capture.finish() {
+    ///             println!("{} {}: {}", entry.level, entry.module, entry.message);
+    ///         }
+    ///     }
+    ///     // Senzing 4.5.0: thread-local delivery needs the GDEV-4960 fix.
+    ///     Err(e) => eprintln!("thread capture unavailable: {e}"),
+    /// }
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_thread_local_callback`](Self::register_thread_local_callback).
+    pub fn capture_thread_logs(options: impl Into<SzLogCallbackOptions>) -> SzResult<SzLogCapture> {
+        let entries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&entries);
+        let registration = Self::register_thread_local(options, move |r: &SzLogRecord<'_>| {
+            sink.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(r.to_entry());
+        })?;
+        Ok(SzLogCapture::new(registration, entries))
+    }
+
+    /// [`set_default_callback`](Self::set_default_callback) with a closure.
+    ///
+    /// `options` is an [`SzLogLevel`] or an [`SzLogCallbackOptions`] (default format
+    /// [`Bare`](SzLogFormat::Bare)). The closure stays the default output until it is replaced; on
+    /// Senzing 4.5.0 a replaced closure is leaked, so set it once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// SzLogging::set_default(SzLogLevel::Warn, |r| eprintln!("[{}] {r}", r.level()))?;
+    /// SzLogging::set_default_log_level(SzLogLevel::Debug)?; // the default callback's level
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`set_default_callback`](Self::set_default_callback).
+    pub fn set_default<F>(options: impl Into<SzLogCallbackOptions>, callback: F) -> SzResult<()>
+    where
+        F: Fn(&SzLogRecord<'_>) + Send + Sync + 'static,
+    {
+        Self::set_default_callback(options.into(), Box::new(callback))
+    }
+
+    /// Forwards Senzing's log records at `min_level` and above to the [`log`] crate. Requires the
+    /// `log` cargo feature.
+    ///
+    /// Registers one process-wide callback ([`register`](Self::register), format
+    /// [`Bare`](SzLogFormat::Bare)) that calls `log::log!` for each record:
+    ///
+    /// - **target** `senzing::<module>`, for example `senzing::szstatic`, so `RUST_LOG=senzing=info`
+    ///   (or a per-module filter) selects Senzing's records;
+    /// - **level** via `log::Level::try_from` ([`Critical`](SzLogLevel::Critical) becomes
+    ///   `log::Level::Error`);
+    /// - **message** the record's message text.
+    ///
+    /// Records above `log::max_level()` are skipped before any formatting. Keep the returned
+    /// registration for as long as records should be forwarded (`let _ = ..` drops it at once), and
+    /// set the default output to [`SzLogOutput::Null`] when this callback is your only sink, or
+    /// every message is also written to stderr. Install the logger first; the usage rule applies.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sz_rust_sdk::prelude::*;
+    ///
+    /// # let settings = "{}";
+    /// // install a `log` implementation first (env_logger, tracing-log, ...)
+    /// SzLogging::set_default_output(SzLogOutput::Null)?; // the `log` backend is the only sink
+    /// let forwarding = SzLogging::forward_to_log(SzLogLevel::Info)?;
+    /// let env = SzEnvironmentCore::get_instance("my-app", settings, false)?;
+    /// let engine = env.get_engine()?; // initialization is logged through `log`
+    /// // ... use the engine ...
+    /// drop(engine);
+    /// env.destroy()?;
+    /// drop(forwarding);
+    /// # Ok::<(), SzError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`register_callback`](Self::register_callback).
+    #[cfg(feature = "log")]
+    pub fn forward_to_log(min_level: SzLogLevel) -> SzResult<SzLogRegistration> {
+        let options = SzLogCallbackOptions::new(min_level).format(SzLogFormat::Bare);
+        Self::register(options, |record: &SzLogRecord<'_>| {
+            let Ok(level) = log::Level::try_from(record.level()) else {
+                return;
+            };
+            if level <= log::max_level() {
+                let target = format!("senzing::{}", record.module());
+                log::log!(target: &target, level, "{}", record.message());
+            }
+        })
     }
 }
 

@@ -51,6 +51,12 @@ let env = SzEnvironmentCore::builder()
 
 Each native `*_init` (`Sz_init`, `SzConfigMgr_init`, `SzProduct_init`, `SzDiagnostic_init`) runs once behind an `InitGuard` (`src/core/environment.rs`): other threads block until it finishes, and a failure is replayed to every caller with its native code, component and category. `get_diagnostic()` does not start the engine (Java/C# parity).
 
+### Logging (static, not on the environment)
+
+`SzLogging` is a static interface (`pub enum SzLogging {}` with associated functions), not an environment component: the environment has no logging getter. Logging is process-global native state, so call it with no environment: `SzLogging::register(..)`, `SzLogging::set_default_output(..)`, `SzLogging::set_default_log_level(..)`. The environment uses whatever is configured.
+
+On Senzing 4.5.0 the usage rule still holds, because it follows engine threads, not an object: change registrations, the default callback, output or format only before the first `get_engine()` / `get_diagnostic()` or after `destroy()` (4.5.0 rebuilds native's sink list without synchronizing with logging threads; GDEV-4960). `set_default_log_level` and `get_effective_log_level` are safe at any time. So register before init and drop registrations after `destroy()`.
+
 ### Key Points
 
 - `get_instance()` is a singleton — returns the same `Arc` for the same process
