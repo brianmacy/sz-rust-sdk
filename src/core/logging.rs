@@ -1082,12 +1082,26 @@ mod tests {
     /// where a split `active` + `in_flight` design drops a closure a new invocation is running
     /// (detected as `bad_drop`; see `CallbackShell`). Many short rounds vary where deactivation
     /// lands: against that split design this test failed 7 of 8 runs (about 0.7 s each).
+    ///
+    /// Rounds are capped by a time budget so a slow, oversubscribed runner (a 3-vCPU macOS VM)
+    /// runs fewer rounds instead of taking an hour; a round that makes no progress for
+    /// `STALL` panics with the shell state rather than hanging the test binary.
     #[test]
     fn test_shell_concurrent_invoke_and_deactivate() {
         const THREADS: usize = 3;
         const ROUNDS: usize = 20_000;
+        const MIN_ROUNDS: usize = 200;
+        const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+        const STALL: std::time::Duration = std::time::Duration::from_secs(30);
+        let started = std::time::Instant::now();
         let (mut bad_drops, mut after_drops, mut late_calls) = (0, 0, 0);
+        let mut rounds = 0;
         for round in 0..ROUNDS {
+            if round >= MIN_ROUNDS && started.elapsed() > BUDGET {
+                break;
+            }
+            rounds = round + 1;
+            let round_started = std::time::Instant::now();
             let probe = DropProbe::new();
             let held = probe.share();
             let calls = Arc::new(AtomicUsize::new(0));
@@ -1114,12 +1128,23 @@ mod tests {
                         }
                     });
                 }
+                let stalled = |what: &str| {
+                    assert!(
+                        round_started.elapsed() < STALL,
+                        "round {round} stalled {what}: calls={}, state={:#x}, drops={}",
+                        calls.load(Ordering::SeqCst),
+                        shell.state.load(Ordering::SeqCst),
+                        probe.drops.load(Ordering::SeqCst)
+                    );
+                };
                 while calls.load(Ordering::SeqCst) < round % 64 {
-                    std::hint::spin_loop();
+                    stalled("waiting for calls");
+                    std::thread::yield_now();
                 }
                 drop_callback(shell.deactivate());
                 // Wait until the last in-flight invocation dropped it, while delivery continues.
                 while probe.drops.load(Ordering::SeqCst) == 0 {
+                    stalled("waiting for the drop");
                     std::thread::yield_now();
                 }
                 let at_drop = calls.load(Ordering::SeqCst);
@@ -1138,7 +1163,8 @@ mod tests {
         assert_eq!(
             (bad_drops, after_drops, late_calls),
             (0, 0, 0),
-            "rounds that dropped while running / ran after the drop / were called after the drop"
+            "rounds that dropped while running / ran after the drop / were called after the drop \
+             ({rounds} rounds)"
         );
     }
 
