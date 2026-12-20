@@ -5,8 +5,7 @@
 FFI bindings (`bindings`) and marshaling helpers (`helpers`) are no longer generated or vendored in
 this repo at all -- they're a normal dependency on the shared
 [`sz-rust-sdk-ffi`](https://github.com/brianmacy/sz-rust-sdk-ffi) crate (git dep pinned to a full
-commit SHA), also depended on by Senzing's in-tree Rust binding layer (`senzing-sys` in the G2
-repo). To pick up a Senzing SDK version's C-ABI changes, regenerate bindings in that upstream repo,
+commit SHA). To pick up a Senzing SDK version's C-ABI changes, regenerate bindings in that upstream repo,
 then bump this repo's `rev` pin.
 
 ### The Error Category Taxonomy Is Checked In

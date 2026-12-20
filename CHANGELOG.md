@@ -79,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- FFI/marshaling core (C-ABI bindings + `str`↔C helpers) and error-taxonomy codegen extracted into the shared, git-pinned `sz-rust-sdk-ffi` crate (github.com/brianmacy/sz-rust-sdk-ffi), replacing the previously independently-vendored/maintained copies also used by Senzing's in-tree Rust binding layer (`senzing-sys` in the G2 repo). No public API change. (#33)
+- FFI/marshaling core (C-ABI bindings + `str`↔C helpers) and error-taxonomy codegen extracted into the shared, git-pinned `sz-rust-sdk-ffi` crate (github.com/brianmacy/sz-rust-sdk-ffi), replacing the previously independently-vendored/maintained copies. No public API change. (#33)
 
 ## [4.3.1] - 2026-07-08
 

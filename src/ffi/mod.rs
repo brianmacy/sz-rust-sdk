@@ -5,8 +5,7 @@
 //! and not part of the public API.
 //!
 //! The bindgen-generated bindings + str<->C marshaling primitives now live in the shared
-//! `sz-rust-sdk-ffi` crate (github.com/brianmacy/sz-rust-sdk-ffi), also depended on by Senzing's
-//! in-tree Rust binding layer (senzing-sys in the G2 repo) -- replacing this crate's previously
+//! `sz-rust-sdk-ffi` crate (github.com/brianmacy/sz-rust-sdk-ffi) -- replacing this crate's previously
 //! independently-maintained copy. To regenerate the bindings: see that crate's
 //! `examples/generate_bindings.rs`.
 

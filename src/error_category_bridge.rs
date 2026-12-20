@@ -4,8 +4,8 @@
 //!
 //! Previously `map_error_code`/`get_error_hierarchy` were generated with one match arm PER ERROR
 //! CODE (456 arms), independently re-deciding "code N belongs to class X" on every regeneration.
-//! Now the code->category decision is made ONCE, by the shared generator (same one Senzing's
-//! in-tree Rust binding layer uses), and this file only decides category->SzError-variant -- a
+//! Now the code->category decision is made ONCE, by the shared `sz-rust-sdk-ffi`
+//! generator, and this file only decides category->SzError-variant -- a
 //! mapping that changes only when Senzing adds a wholly new error CLASS, not when codes are
 //! added/removed within existing classes.
 //!

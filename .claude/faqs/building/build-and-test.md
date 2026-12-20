@@ -5,7 +5,7 @@
 Senzing SDK environment must be sourced first:
 
 ```bash
-source ~/dev/G2/dev/setupEnv
+source /opt/senzing/er/setupEnv
 ```
 
 On macOS with Homebrew installation, set:
