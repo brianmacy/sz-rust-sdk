@@ -3,8 +3,7 @@
 This SDK uses code generation for two components that depend on the Senzing SDK distribution:
 
 1. **FFI Bindings** - bindgen C-ABI declarations, generated and maintained upstream in the shared
-   [`sz-rust-sdk-ffi`](https://github.com/brianmacy/sz-rust-sdk-ffi) crate (also depended on by
-   Senzing's in-tree Rust binding layer). Not generated in this repo at all anymore.
+   [`sz-rust-sdk-ffi`](https://github.com/brianmacy/sz-rust-sdk-ffi) crate. Not generated in this repo at all anymore.
 2. **Error Category Taxonomy** - `SzErrorCategory` + `classify(code)`, generated from
    `szerrors.json` via `sz_rust_sdk_ffi::codegen::generate_error_taxonomy` (the same generator
    function that upstream crate's consumers all call against their own `szerrors.json` copy).
@@ -44,7 +43,7 @@ structure fixes).
 
 - `szerrors.json` must be available in one of:
   - Project root: `./szerrors.json`
-  - G2 dev build: `~/dev/G2/dev/build/dist/sdk/szerrors.json`
+  - `$SENZING_DIR/sdk/szerrors.json`
   - Homebrew cask / Scoop / Linux standard install locations
 
 **Output:**
@@ -73,7 +72,7 @@ cargo test
 
 ```bash
 # 1. Copy new szerrors.json to project root
-cp ~/dev/G2/dev/build/dist/sdk/szerrors.json .
+cp /opt/senzing/er/sdk/szerrors.json .   # or $SENZING_DIR/sdk/szerrors.json
 
 # 2. Regenerate the error category taxonomy
 (cd tools/generate-error-mappings && cargo run)

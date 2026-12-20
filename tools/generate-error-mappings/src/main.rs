@@ -1,9 +1,7 @@
 //! Senzing Error Category Generator
 //!
 //! Generates the `SzErrorCategory` enum + `classify(code)` taxonomy from `szerrors.json`, via the
-//! shared `sz_rust_sdk_ffi::codegen` generator (github.com/brianmacy/sz-rust-sdk-ffi) -- the same
-//! generator Senzing's in-tree Rust binding layer (senzing-sys in the G2 repo) uses against its
-//! own szerrors.json copy, so the code->category classification logic has exactly one source
+//! shared `sz_rust_sdk_ffi::codegen` generator (github.com/brianmacy/sz-rust-sdk-ffi), so the code->category classification logic has exactly one source
 //! instead of being independently re-implemented per SDK.
 //!
 //! `map_error_code`/`get_error_hierarchy` (in `../../src/error_category_bridge.rs`) are now
@@ -47,44 +45,35 @@ fn find_szerrors_json() -> Option<PathBuf> {
         }
     }
 
-    // Priority 3: G2 dev build directory
-    if let Ok(home) = env::var("HOME") {
-        let g2_dev = PathBuf::from(home).join("dev/G2/dev/build/dist/sdk/szerrors.json");
-        if g2_dev.exists() {
-            println!("Found szerrors.json in G2 dev build directory");
-            return Some(g2_dev);
-        }
-    }
-
-    // Priority 4: Official Homebrew cask on macOS (ARM)
+    // Priority 3: Official Homebrew cask on macOS (ARM)
     let homebrew_arm = PathBuf::from("/opt/homebrew/opt/senzing/er/sdk/szerrors.json");
     if homebrew_arm.exists() {
         println!("Found szerrors.json in Homebrew cask (ARM)");
         return Some(homebrew_arm);
     }
 
-    // Priority 5: Official Homebrew cask on macOS (Intel)
+    // Priority 4: Official Homebrew cask on macOS (Intel)
     let homebrew_intel = PathBuf::from("/usr/local/opt/senzing/er/sdk/szerrors.json");
     if homebrew_intel.exists() {
         println!("Found szerrors.json in Homebrew cask (Intel)");
         return Some(homebrew_intel);
     }
 
-    // Priority 6: Legacy unofficial Homebrew tap (ARM)
+    // Priority 5: Legacy unofficial Homebrew tap (ARM)
     let legacy_arm = PathBuf::from("/opt/homebrew/opt/senzing/runtime/sdk/szerrors.json");
     if legacy_arm.exists() {
         println!("Found szerrors.json in legacy Homebrew (ARM)");
         return Some(legacy_arm);
     }
 
-    // Priority 7: Legacy unofficial Homebrew tap (Intel)
+    // Priority 6: Legacy unofficial Homebrew tap (Intel)
     let legacy_intel = PathBuf::from("/usr/local/opt/senzing/runtime/sdk/szerrors.json");
     if legacy_intel.exists() {
         println!("Found szerrors.json in legacy Homebrew (Intel)");
         return Some(legacy_intel);
     }
 
-    // Priority 8: Linux standard
+    // Priority 7: Linux standard
     let linux = PathBuf::from("/opt/senzing/er/sdk/szerrors.json");
     if linux.exists() {
         println!("Found szerrors.json in Linux standard path");

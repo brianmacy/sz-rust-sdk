@@ -2,8 +2,7 @@
 //!
 //! The raw marshaling primitives (`str_to_c_string`, `sz_free`, `c_str_to_string`,
 //! `c_str_to_string_no_free`) delegate to the shared `sz-rust-sdk-ffi` crate
-//! (github.com/brianmacy/sz-rust-sdk-ffi), also depended on by Senzing's in-tree Rust binding
-//! layer -- replacing this crate's previously independently-maintained copy. Everything else in
+//! (github.com/brianmacy/sz-rust-sdk-ffi) -- replacing this crate's previously independently-maintained copy. Everything else in
 //! this file (return-code checking, `ResponseBuffer`, the `ffi_call*`/`process_*_result` macros)
 //! is SDK-specific application logic and stays local.
 
