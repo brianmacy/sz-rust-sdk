@@ -2,6 +2,7 @@
 
 use crate::{
     error::{SzError, SzResult},
+    ffi::helpers::str_to_c_string,
     ffi_call,
     flags::SzFlags,
     process_engine_result,
@@ -9,6 +10,7 @@ use crate::{
     types::*,
 };
 use std::collections::HashSet;
+use std::ffi::CString;
 
 /// Core implementation of the SzEngine trait
 pub struct SzEngineCore;
@@ -17,6 +19,29 @@ impl SzEngineCore {
     pub fn new() -> SzResult<Self> {
         Ok(Self)
     }
+}
+
+/// `{"ENTITIES":[{"ENTITY_ID":1},...]}`, as the native path and network functions take it.
+fn entity_list_json<'a>(entity_ids: impl IntoIterator<Item = &'a EntityId>) -> SzResult<CString> {
+    let entities: Vec<serde_json::Value> = entity_ids
+        .into_iter()
+        .map(|id| serde_json::json!({"ENTITY_ID": id}))
+        .collect();
+    str_to_c_string(&serde_json::json!({ "ENTITIES": entities }).to_string())
+}
+
+/// `{"RECORDS":[{"DATA_SOURCE":"..","RECORD_ID":".."},...]}`
+fn record_list_json(record_keys: &[(&str, &str)]) -> SzResult<CString> {
+    let records: Vec<serde_json::Value> = record_keys
+        .iter()
+        .map(|(ds, rid)| serde_json::json!({"DATA_SOURCE": ds, "RECORD_ID": rid}))
+        .collect();
+    str_to_c_string(&serde_json::json!({ "RECORDS": records }).to_string())
+}
+
+/// `{"DATA_SOURCES":["..",...]}`
+fn data_sources_json(data_sources: &HashSet<String>) -> SzResult<CString> {
+    str_to_c_string(&serde_json::json!({ "DATA_SOURCES": data_sources }).to_string())
 }
 
 impl SzEngine for SzEngineCore {
@@ -309,23 +334,53 @@ impl SzEngine for SzEngineCore {
         start_entity_id: EntityId,
         end_entity_id: EntityId,
         max_degrees: i64,
-        _avoid_entity_ids: Option<&HashSet<EntityId>>,
-        _required_data_sources: Option<&HashSet<String>>,
+        avoid_entity_ids: Option<&HashSet<EntityId>>,
+        required_data_sources: Option<&HashSet<String>>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
         let flags_bits = flags.unwrap_or(SzFlags::FIND_PATH_DEFAULT_FLAGS).bits() as i64;
 
-        // Use V2 helper which accepts flags
-        let result = unsafe {
-            crate::ffi::Sz_findPathByEntityID_V2_helper(
-                start_entity_id,
-                end_entity_id,
-                max_degrees,
-                flags_bits,
-            )
-        };
+        // As in the C# SDK, an empty set means the same as none.
+        let avoid = avoid_entity_ids.filter(|ids| !ids.is_empty());
+        let required = required_data_sources.filter(|sources| !sources.is_empty());
 
-        process_engine_result!(result)
+        if let Some(required) = required {
+            let avoid_c = entity_list_json(avoid.into_iter().flatten())?;
+            let required_c = data_sources_json(required)?;
+            let result = unsafe {
+                crate::ffi::Sz_findPathByEntityIDIncludingSource_V2_helper(
+                    start_entity_id,
+                    end_entity_id,
+                    max_degrees,
+                    avoid_c.as_ptr(),
+                    required_c.as_ptr(),
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        } else if let Some(avoid) = avoid {
+            let avoid_c = entity_list_json(avoid)?;
+            let result = unsafe {
+                crate::ffi::Sz_findPathByEntityIDWithAvoids_V2_helper(
+                    start_entity_id,
+                    end_entity_id,
+                    max_degrees,
+                    avoid_c.as_ptr(),
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        } else {
+            let result = unsafe {
+                crate::ffi::Sz_findPathByEntityID_V2_helper(
+                    start_entity_id,
+                    end_entity_id,
+                    max_degrees,
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -336,8 +391,8 @@ impl SzEngine for SzEngineCore {
         end_data_source_code: &str,
         end_record_id: &str,
         max_degrees: i64,
-        _avoid_record_keys: Option<&[(&str, &str)]>,
-        _required_data_sources: Option<&HashSet<String>>,
+        avoid_record_keys: Option<&[(&str, &str)]>,
+        required_data_sources: Option<&HashSet<String>>,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
         let flags_bits = flags.unwrap_or(SzFlags::FIND_PATH_DEFAULT_FLAGS).bits() as i64;
@@ -347,18 +402,53 @@ impl SzEngine for SzEngineCore {
         let end_ds_c = crate::ffi::helpers::str_to_c_string(end_data_source_code)?;
         let end_rid_c = crate::ffi::helpers::str_to_c_string(end_record_id)?;
 
-        let result = unsafe {
-            crate::ffi::Sz_findPathByRecordID_V2_helper(
-                start_ds_c.as_ptr(),
-                start_rid_c.as_ptr(),
-                end_ds_c.as_ptr(),
-                end_rid_c.as_ptr(),
-                max_degrees,
-                flags_bits,
-            )
-        };
+        // As in the C# SDK, an empty list or set means the same as none.
+        let avoid = avoid_record_keys.unwrap_or_default();
+        let required = required_data_sources.filter(|sources| !sources.is_empty());
 
-        process_engine_result!(result)
+        if let Some(required) = required {
+            let avoid_c = record_list_json(avoid)?;
+            let required_c = data_sources_json(required)?;
+            let result = unsafe {
+                crate::ffi::Sz_findPathByRecordIDIncludingSource_V2_helper(
+                    start_ds_c.as_ptr(),
+                    start_rid_c.as_ptr(),
+                    end_ds_c.as_ptr(),
+                    end_rid_c.as_ptr(),
+                    max_degrees,
+                    avoid_c.as_ptr(),
+                    required_c.as_ptr(),
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        } else if !avoid.is_empty() {
+            let avoid_c = record_list_json(avoid)?;
+            let result = unsafe {
+                crate::ffi::Sz_findPathByRecordIDWithAvoids_V2_helper(
+                    start_ds_c.as_ptr(),
+                    start_rid_c.as_ptr(),
+                    end_ds_c.as_ptr(),
+                    end_rid_c.as_ptr(),
+                    max_degrees,
+                    avoid_c.as_ptr(),
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        } else {
+            let result = unsafe {
+                crate::ffi::Sz_findPathByRecordID_V2_helper(
+                    start_ds_c.as_ptr(),
+                    start_rid_c.as_ptr(),
+                    end_ds_c.as_ptr(),
+                    end_rid_c.as_ptr(),
+                    max_degrees,
+                    flags_bits,
+                )
+            };
+            process_engine_result!(result)
+        }
     }
 
     fn find_network_by_entity_id(
@@ -369,17 +459,7 @@ impl SzEngine for SzEngineCore {
         max_entities: i64,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let entity_objects: Vec<serde_json::Value> = entity_list
-            .iter()
-            .map(|&id| serde_json::json!({"ENTITY_ID": id}))
-            .collect();
-
-        let entity_list_json = serde_json::json!({
-            "ENTITIES": entity_objects
-        })
-        .to_string();
-
-        let entity_list_c = crate::ffi::helpers::str_to_c_string(&entity_list_json)?;
+        let entity_list_c = entity_list_json(entity_list)?;
         let flags_bits = flags.unwrap_or(SzFlags::FIND_NETWORK_DEFAULT_FLAGS).bits() as i64;
 
         let result = unsafe {
@@ -403,17 +483,7 @@ impl SzEngine for SzEngineCore {
         max_entities: i64,
         flags: Option<SzFlags>,
     ) -> SzResult<JsonString> {
-        let record_objects: Vec<serde_json::Value> = record_keys
-            .iter()
-            .map(|(ds, rid)| serde_json::json!({"DATA_SOURCE": ds, "RECORD_ID": rid}))
-            .collect();
-
-        let record_list_json = serde_json::json!({
-            "RECORDS": record_objects
-        })
-        .to_string();
-
-        let record_list_c = crate::ffi::helpers::str_to_c_string(&record_list_json)?;
+        let record_list_c = record_list_json(record_keys)?;
         let flags_bits = flags.unwrap_or(SzFlags::FIND_NETWORK_DEFAULT_FLAGS).bits() as i64;
 
         let result = unsafe {

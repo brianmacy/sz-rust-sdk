@@ -753,8 +753,9 @@ pub trait SzEngine: Send + Sync {
     /// * `start_entity_id` - Starting entity
     /// * `end_entity_id` - Target entity
     /// * `max_degrees` - Maximum relationship hops to traverse
-    /// * `avoid_entity_ids` - Optional entities to exclude from the path
-    /// * `required_data_sources` - Optional data sources that must appear in path
+    /// * `avoid_entity_ids` - Optional entities to route around. They are still used when there is
+    ///   no other path; add [`SzFlags::FIND_PATH_STRICT_AVOID`] to get no path instead
+    /// * `required_data_sources` - Optional data sources; the path must include at least one of them
     /// * `flags` - Optional flags controlling result detail
     ///
     /// # Returns
@@ -811,8 +812,9 @@ pub trait SzEngine: Send + Sync {
     /// * `end_data_source_code` - Data source of the end record
     /// * `end_record_id` - Record ID of the end record
     /// * `max_degrees` - Maximum relationship hops to traverse
-    /// * `avoid_record_keys` - Optional record keys to exclude from the path
-    /// * `required_data_sources` - Optional data sources that must appear in path
+    /// * `avoid_record_keys` - Optional records whose entities to route around. They are still used
+    ///   when there is no other path; add [`SzFlags::FIND_PATH_STRICT_AVOID`] to get no path instead
+    /// * `required_data_sources` - Optional data sources; the path must include at least one of them
     /// * `flags` - Optional flags controlling result detail
     ///
     /// # Returns

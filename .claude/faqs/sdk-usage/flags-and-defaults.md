@@ -44,6 +44,26 @@ Mutation methods (`add_record`, `delete_record`, `reevaluate_record`, `reevaluat
 This matches Python/C# SDK behavior. Do not expect an info document unless you explicitly
 pass `SzFlags::WITH_INFO` (fixed in #29/#27 — previously the info path was always used).
 
+### find_path: Avoided Entities and Required Data Sources
+
+`find_path_by_entity_id` / `find_path_by_record_id` pick the native function from the arguments, as
+the C# SDK does (an empty set or list counts as "not given"):
+
+| avoid | required data sources | native call               |
+| ----- | --------------------- | ------------------------- |
+| no    | no                    | `.._V2`                   |
+| yes   | no                    | `..WithAvoids_V2`         |
+| any   | yes                   | `..IncludingSource_V2`    |
+
+Measured on Senzing 4.5.0.26320 and asserted in `tests/sz_find_path_test.rs`:
+
+- Avoided entities are a preference: a longer path around them wins, but they are used when there is
+  no other path. With `SzFlags::FIND_PATH_STRICT_AVOID` the result is no path (empty `ENTITIES`).
+- The path must include at least one of the required data sources, even if it gets longer.
+- An unknown required data source fails with `UnknownDataSource`.
+
+Both arguments were silently ignored up to and including 4.5.0.
+
 ### Data Source: "TEST"
 
 The "TEST" data source is always available — no configuration setup required. Use it for examples and quick tests.
