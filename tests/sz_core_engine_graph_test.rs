@@ -24,22 +24,6 @@ fn test_find_path_entities_not_found() -> SzResult<()> {
     Ok(())
 }
 
-/// Test find path with additional parameters
-/// Tests path finding with avoid entities and required data sources
-#[test]
-#[serial]
-fn test_find_path_with_parameters() -> SzResult<()> {
-    // Clean up any existing global instance first
-    let _ = SzEnvironmentCore::try_get_instance().map(|e| e.destroy());
-
-    let env = ExampleEnvironment::initialize("test-find-path-with-parameters")?;
-    let _engine = ExampleEnvironment::get_engine_with_setup(&env)?;
-    eprintln!("Engine available for find path with parameters testing");
-
-    ExampleEnvironment::cleanup(env)?;
-    Ok(())
-}
-
 /// Test find path with invalid max degrees
 /// Tests parameter validation
 #[test]
